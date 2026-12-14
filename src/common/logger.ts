@@ -4,7 +4,8 @@ import { env } from "../config/env.js";
 const loggerOptions: pino.LoggerOptions = {
   level: env.LOG_LEVEL,
   redact: {
-    paths: ["authorization", "headers.authorization", "DISCORD_BOT_TOKEN", "GITHUB_WEBHOOK_SECRET", "AGENT_API_TOKENS"],
+    paths: ["authorization", "headers.authorization", "headers.cookie", "DISCORD_BOT_TOKEN", "GITHUB_WEBHOOK_SECRET",
+      "AGENT_API_TOKENS", "DASHBOARD_OWNER_PASSWORD_HASH", "DASHBOARD_KEY_PEPPER", "password", "body.password", "body.token"],
     censor: "[redacted]"
   }
 };

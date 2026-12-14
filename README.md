@@ -170,8 +170,8 @@ The backend also exposes public AI-readable docs, a Bearer-protected REST API, a
 ### Discord Channel & Thread Behavior
 
 - AI notifications go to a separate Discord channel (configured via `DISCORD_AGENT_CHANNEL_ID`, or auto-discovered/created as `#ai-notifications` in the same guild and category as `DISCORD_CHANNEL_ID` when `Manage Channels` is granted).
-- Each AI platform uses **one canonical thread** (`muse`, `chatgpt`, `gemini`, `claude`, `codex`, `cursor`, `custom`), never split by user account or task.
-- Before creating a new thread, the service checks both local `agent_threads` and Discord active/public-archived threads (requires `Read Message History` to inspect archived threads).
+- Legacy credentials continue sending to canonical threads such as `muse` and `chatgpt`. A dashboard key sends to the named thread assigned to that key. Allocate a separate key for each conversation that needs its own Discord thread.
+- The bot stores Discord thread IDs in `agent_threads`. It can reconcile an interrupted setup using Discord's active and public archived threads. Grant `View Channel`, `Create Public Threads`, `Send Messages in Threads`, and `Read Message History` in the parent channel. Reopening a locked thread can also require `Manage Threads`.
 
 ### Endpoints
 
@@ -179,13 +179,45 @@ The backend also exposes public AI-readable docs, a Bearer-protected REST API, a
   - `GET /llms.txt` — AI-readable integration guide
   - `GET /openapi.json` — OpenAPI 3.1 schema
   - `GET /docs/ai` — Human-readable setup page
-- Authenticated Endpoints (`Authorization: Bearer <token>` from `AGENT_API_TOKENS`):
+- Authenticated endpoints use `Authorization: Bearer <token>` with a dashboard key or an existing `AGENT_API_TOKENS` key:
   - `POST /api/v1/notifications` — Queue a notification (`202 Accepted`)
   - `GET /api/v1/notifications/:jobId` — Check queue delivery status
-  - `GET /api/v1/threads` — List canonical agent keys and Discord thread bindings
+  - `GET /api/v1/threads` — Show the thread assigned to a dashboard key or list canonical bindings for legacy credentials
   - `POST /mcp` — Stateless MCP Streamable HTTP (`send_notification`, `list_agents`, `get_notification_status`)
 
-`AGENT_API_TOKENS` supports comma-separated tokens and optional agent prefixes (e.g. `muse:tok_abc,tok_shared`), where prefixed tokens automatically default `agent` when omitted. If `AGENT_API_TOKENS` is unset, `/api/v1/*` and `/mcp` fail closed with `503`.
+`AGENT_API_TOKENS` supports comma-separated tokens and optional platform prefixes, for example `muse:tok_abc,tok_shared`. Legacy prefixed tokens supply the default `agent` when callers omit it. Dashboard keys can omit `agent`. For those requests the API returns `agent: null` and the assigned `threadName`. When no bearer credentials have been configured, the API returns `503`. MCP OAuth can be configured independently.
+
+### Owner dashboard
+
+Open `<PUBLIC_BASE_URL>/dashboard` and sign in with the owner password. The dashboard defaults to Vietnamese. Click **English** to switch and **Tiếng Việt** to return. Setup requires two new environment variables and the existing `PUBLIC_BASE_URL`.
+
+| Environment variable | Dashboard setup |
+| --- | --- |
+| `DASHBOARD_OWNER_PASSWORD_HASH` | New. Paste the `scrypt:...` value printed by the password-hash command. Store the password itself in your password manager. |
+| `DASHBOARD_KEY_PEPPER` | New. Set it to 64 hex characters from `openssl rand -hex 32`. Store it as a secret and keep it stable across deployments. Changing it invalidates dashboard keys. |
+| `PUBLIC_BASE_URL` | Existing. Production requires the public HTTPS origin that serves `/dashboard`. Local development accepts loopback HTTP, for example `http://127.0.0.1:3000`. |
+| `DISCORD_AGENT_CHANNEL_ID` | Existing and optional. Set it to a text channel ID if new threads should appear under a specific parent, such as `#bot-notifications`. Otherwise the bot uses its usual AI notification channel. |
+| `AGENT_API_TOKENS`, `OAUTH_OWNER_SECRET` | Existing. Keep your current values to retain the existing bearer and OAuth integrations. Each new dashboard-issued key lives in the database. |
+
+Generate the owner password hash from the project root after installing dependencies. The prompt hides the password and passes it to the hash command through stdin.
+
+```sh
+python3 -c 'from getpass import getpass; import sys; sys.stdout.write(getpass("Dashboard owner password: "))' | npm run --silent dashboard:password-hash
+openssl rand -hex 32
+```
+
+Save the printed values in `.env` for local development or Docker Compose, or in Render's service environment. The Compose service runs in production mode and requires an HTTPS public origin for the dashboard. Restart after changing configuration. The existing startup migration adds the dashboard tables to SQLite or Turso. Changing the owner password hash invalidates existing owner sessions. Removing the password hash closes the dashboard while API keys continue to work with the original pepper.
+
+The dashboard offers **Generate automatically**, **Enter a key manually**, and **Paste an existing key**. Choose a Discord thread name and copy the key from the one-time issuance screen. Use **Create thread now** to open it before sending, or let the bot open it when the first notification arrives.
+
+Keys already configured in the environment appear by fingerprint. To assign one to a named thread, choose **Create dedicated thread**, enter the name, and confirm the routing change. The existing bearer value continues to work. If Discord setup fails, retry from the dashboard. Until setup succeeds, that key sends through its previous route. Every client sharing the bearer moves together. Existing queued messages retain their original destination. Revoking a dashboard-managed key also blocks an adopted environment key from falling back to its previous route.
+
+#### Dashboard tiếng Việt
+
+- Mở `<PUBLIC_BASE_URL>/dashboard` và đăng nhập bằng mật khẩu quản trị. Giao diện mặc định tiếng Việt. Bấm **English** ở đầu trang khi cần, rồi bấm **Tiếng Việt** để đổi lại. Trình duyệt ghi nhớ lựa chọn này.
+- Dùng **Cấp khóa** để tự sinh khóa, nhập thủ công hoặc dán khóa đã có. Nhập tên thread Discord và sao chép khóa sau khi cấp. Bấm **Tạo thread ngay** nếu muốn mở thread trước thông báo đầu tiên.
+- Với khóa đang nằm trong `AGENT_API_TOKENS`, bấm **Tạo thread riêng** và xác nhận việc chuyển luồng. Các app tiếp tục dùng cùng bearer token.
+- Để bật dashboard, điền `DASHBOARD_OWNER_PASSWORD_HASH` và `DASHBOARD_KEY_PEPPER` theo lệnh ở trên rồi cấu hình `PUBLIC_BASE_URL`. Production dùng HTTPS. Giữ nguyên pepper giữa các lần triển khai để các khóa đã cấp tiếp tục hoạt động.
 
 ## CI/CD Deployment to Render
 

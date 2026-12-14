@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { AppError, toSafeError } from "../../common/errors.js";
 import { logger } from "../../common/logger.js";
 import { env } from "../../config/env.js";
@@ -5,10 +6,11 @@ import { DiscordApiError } from "../discord/discord.errors.js";
 import type { DiscordService } from "../discord/discord.service.js";
 import type { DiscordThread } from "../discord/discord.types.js";
 import type { AgentThreadRepository } from "./agent-thread.repository.js";
-import type { AgentThread, AgentThreadConfig } from "./agent-thread.types.js";
+import { managedThreadKey, type AgentDestination, type AgentThread, type AgentThreadConfig } from "./agent-thread.types.js";
 
 const agentChannelSettingKey = "agent_channel_id";
 const guildSettingKey = "discord_guild_id";
+const discordClockSkewMs = 2000;
 
 export class AgentThreadService {
   private cachedChannelId: string | null = null;
@@ -46,20 +48,93 @@ export class AgentThreadService {
   }
 
   public async findOrCreateThread(agentKey: string): Promise<AgentThread> {
-    const existingPending = this.pendingThreads.get(agentKey);
+    return this.withPendingThread(agentKey, () => this.doFindOrCreateThread(agentKey));
+  }
+
+  public async findOrCreateManagedThread(destination: AgentDestination): Promise<AgentThread> {
+    return this.withPendingThread(managedThreadKey(destination.id), () => this.provisionManagedThread(destination));
+  }
+
+  private withPendingThread(key: string, create: () => Promise<AgentThread>): Promise<AgentThread> {
+    const existingPending = this.pendingThreads.get(key);
     if (existingPending) {
       return existingPending;
     }
 
-    const promise = this.doFindOrCreateThread(agentKey).finally(() => {
-      this.pendingThreads.delete(agentKey);
+    const promise = create().finally(() => {
+      this.pendingThreads.delete(key);
     });
-    this.pendingThreads.set(agentKey, promise);
+    this.pendingThreads.set(key, promise);
     return promise;
   }
 
-  public async invalidateThread(agentKey: string): Promise<void> {
-    await this.threads.deleteByAgent(agentKey);
+  public async invalidateThread(agentKey: string, expectedThreadId?: string): Promise<void> {
+    await this.threads.deleteByAgent(agentKey, expectedThreadId);
+  }
+
+  private async provisionManagedThread(destination: AgentDestination, recoverChannel = true): Promise<AgentThread> {
+    const key = managedThreadKey(destination.id);
+    const existing = await this.threads.findByAgent(key);
+    if (existing) return existing;
+
+    const configuredChannelId = await this.resolveAgentChannelId();
+    const leaseId = randomUUID();
+    const lease = await this.threads.acquireManagedLease(destination.id, leaseId, Date.now());
+    if (!lease) throw new AppError("Discord thread setup is already in progress. Try again shortly.", { retryable: true });
+
+    let resetAttempt = false;
+    try {
+      const bound = await this.threads.findByAgent(key);
+      if (bound) return bound;
+      const channelId = lease.channelId ?? configuredChannelId;
+      const signal = AbortSignal.timeout(90_000);
+      const guildId = await this.resolveGuildId(channelId, signal);
+      const recovered = lease.startedAt === null ? null : await this.recoverManagedThread(guildId, channelId, destination.threadName, lease.startedAt, signal);
+      let thread = recovered;
+      if (!thread) {
+        if (!await this.threads.markManagedAttempt(destination.id, leaseId, channelId)) {
+          throw new AppError("Discord thread setup lease expired", { retryable: true });
+        }
+        try {
+          thread = await this.discord.createThread({ channelId, name: destination.threadName }, signal);
+        } catch (error) {
+          resetAttempt = error instanceof DiscordApiError && error.status !== null && error.status >= 400 && error.status < 500;
+          throw error;
+        }
+      }
+      if (!await this.threads.bindManagedThread(destination.id, leaseId, channelId, thread.id)) {
+        throw new AppError("Discord thread setup lease expired", { retryable: true });
+      }
+      const stored = await this.threads.findByAgent(key);
+      if (!stored) throw new AppError("Discord thread binding could not be read", { retryable: true });
+      return stored;
+    } catch (error) {
+      if (!recoverChannel || this.config.agentChannelId || !(error instanceof DiscordApiError) || error.status !== 404) throw error;
+      resetAttempt = true;
+    } finally {
+      await this.threads.releaseManagedLease(destination.id, leaseId, resetAttempt);
+    }
+    await this.invalidateAutoChannel();
+    return this.provisionManagedThread(destination, false);
+  }
+
+  private async recoverManagedThread(guildId: string, channelId: string, name: string, startedAt: number, signal: AbortSignal): Promise<DiscordThread | null> {
+    const botUserId = await this.discord.getBotUserId(signal);
+    const active = await this.discord.listActiveGuildThreads(guildId, signal);
+    const archived = await this.discord.listPublicArchivedThreads(channelId, signal);
+    const matches = new Map<string, DiscordThread>();
+    for (const thread of [...active, ...archived]) {
+      if (thread.parentId !== channelId || thread.ownerId !== botUserId || thread.name !== name || !/^\d{17,20}$/.test(thread.id)) continue;
+      const createdAt = Number(BigInt(thread.id) >> 22n) + 1420070400000;
+      if (createdAt >= startedAt - discordClockSkewMs) matches.set(thread.id, thread);
+    }
+    if (matches.size > 1) throw new AppError("Several Discord threads match an incomplete setup. Check the destination channel.");
+    const thread = matches.values().next().value;
+    if (thread) return thread;
+    if (Date.now() - startedAt < 15_000) {
+      throw new AppError("Waiting for Discord to confirm thread creation. Try again shortly.", { retryable: true });
+    }
+    return null;
   }
 
   private async doResolveAgentChannelId(): Promise<string> {
@@ -179,7 +254,7 @@ export class AgentThreadService {
     }
   }
 
-  private async resolveGuildId(channelId: string): Promise<string> {
+  private async resolveGuildId(channelId: string, signal?: AbortSignal): Promise<string> {
     if (this.cachedGuildId) {
       return this.cachedGuildId;
     }
@@ -195,7 +270,7 @@ export class AgentThreadService {
       return storedGuildId;
     }
 
-    const channel = await this.discord.getChannel(channelId);
+    const channel = await this.discord.getChannel(channelId, signal);
     if (!channel.guildId) {
       throw new AppError("Unable to determine Discord guild ID; set DISCORD_GUILD_ID", { retryable: false });
     }

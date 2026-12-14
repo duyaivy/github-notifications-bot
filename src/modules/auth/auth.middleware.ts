@@ -14,16 +14,11 @@ export function createAgentAuthMiddleware({
   resourceMetadataUrl
 }: AgentAuthMiddlewareOptions): RequestHandler {
   return async (req, res, next) => {
-    if (!verifier.isConfigured()) {
-      res.status(503).json({
-        error: {
-          message: "Agent API authentication is not configured"
-        }
-      });
-      return;
-    }
-
     try {
+      if (!(await verifier.isConfigured())) {
+        res.status(503).json({ error: { message: "Agent API authentication is not configured" } });
+        return;
+      }
       const authHeader = req.headers.authorization;
       if (!authHeader) {
         throw new InvalidTokenError("Missing Authorization header");

@@ -20,12 +20,11 @@ await runMigrations();
 
 const db = createDatabaseConnection();
 await configureDatabase(db);
-const app = createApp(db);
-
 const queue = new QueueService(new QueueRepository(db));
 const discord = new DiscordService();
 const threads = new RepoThreadService(new RepoThreadRepository(db), discord);
 const agentThreads = new AgentThreadService(new AgentThreadRepository(db), discord);
+const app = createApp(db, { agentThreadService: agentThreads });
 const workflowRepository = new WorkflowRepository(db);
 const workflows = new WorkflowService(workflowRepository, discord);
 const notifications = new NotificationService(threads, discord, workflows, agentThreads);

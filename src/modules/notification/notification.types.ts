@@ -1,3 +1,5 @@
+import type { AgentDestination } from "../agent-thread/agent-thread.types.js";
+
 export interface PushNotification {
   type: "github.push";
   deliveryId: string;
@@ -84,10 +86,9 @@ export interface AgentNotificationField {
   inline?: boolean;
 }
 
-export interface AgentNotification {
+interface AgentNotificationData {
   type: "agent.notification";
   deliveryId: string;
-  agent: AgentKey;
   status: AgentNotificationStatus;
   task?: string;
   title: string;
@@ -98,6 +99,11 @@ export interface AgentNotification {
   accountHint?: string;
   occurredAt: string;
 }
+
+export type AgentNotification = AgentNotificationData & (
+  | { agent: AgentKey; destination?: never }
+  | { agent: AgentKey | null; destination: AgentDestination }
+);
 
 export type NotificationPayload =
   | PushNotification

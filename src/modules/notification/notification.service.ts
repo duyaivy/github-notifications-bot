@@ -1,5 +1,6 @@
 import { logger } from "../../common/logger.js";
 import type { AgentThreadService } from "../agent-thread/agent-thread.service.js";
+import { managedThreadKey } from "../agent-thread/agent-thread.types.js";
 import type { DiscordService } from "../discord/discord.service.js";
 import { DiscordApiError } from "../discord/discord.errors.js";
 import type { QueueJob } from "../queue/queue.types.js";
@@ -66,19 +67,27 @@ export class NotificationService {
     }
 
     const message = formatNotification(payload);
-    let thread = await this.agentThreads.findOrCreateThread(payload.agent);
+    const service = this.agentThreads;
+    const resolveThread = () => payload.destination
+      ? service.findOrCreateManagedThread(payload.destination)
+      : service.findOrCreateThread(payload.agent);
+    const routeKey = payload.destination ? managedThreadKey(payload.destination.id) : payload.agent;
+    let thread = await resolveThread();
     let destinationId = thread.discordThreadId;
 
     try {
       await this.discord.sendMessage({ channelId: destinationId, ...message });
     } catch (error) {
-      if (error instanceof DiscordApiError && error.status === 404) {
+      if (error instanceof DiscordApiError && error.discordCode === 50083 && payload.destination) {
+        await this.discord.unarchiveThread(destinationId);
+        await this.discord.sendMessage({ channelId: destinationId, ...message });
+      } else if (error instanceof DiscordApiError && error.status === 404) {
         logger.warn(
           { queueJobId: jobId, agent: payload.agent, staleThreadId: destinationId },
           "stored Discord agent thread missing; re-resolving thread"
         );
-        await this.agentThreads.invalidateThread(payload.agent);
-        thread = await this.agentThreads.findOrCreateThread(payload.agent);
+        await service.invalidateThread(routeKey, destinationId);
+        thread = await resolveThread();
         destinationId = thread.discordThreadId;
         await this.discord.sendMessage({ channelId: destinationId, ...message });
       } else {

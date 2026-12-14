@@ -1,6 +1,7 @@
 import type { ResultSet } from "@libsql/client";
 import type { DatabaseClient } from "../../database/connection.js";
 import type { AgentThread } from "./agent-thread.types.js";
+import { managedThreadKey } from "./agent-thread.types.js";
 
 interface AgentThreadRow {
   id: number;
@@ -101,10 +102,64 @@ export class AgentThreadRepository {
     return thread;
   }
 
-  public async deleteByAgent(agentKey: string): Promise<void> {
+  public async deleteByAgent(agentKey: string, expectedThreadId?: string): Promise<void> {
     await this.db.execute({
-      sql: "DELETE FROM agent_threads WHERE agent_key = ?",
-      args: [agentKey]
+      sql: "DELETE FROM agent_threads WHERE agent_key = ? AND (? IS NULL OR discord_thread_id = ?)",
+      args: [agentKey, expectedThreadId ?? null, expectedThreadId ?? null]
+    });
+  }
+
+  public async acquireManagedLease(id: string, leaseId: string, now: number): Promise<{
+    startedAt: number | null; channelId: string | null;
+  } | null> {
+    const { rows } = await this.db.execute({
+      sql: `UPDATE managed_destinations SET provision_lease_id = ?, provision_lease_until = ?
+            WHERE id = ? AND (provision_lease_until IS NULL OR provision_lease_until <= ?)
+            RETURNING provision_started_at, provision_channel_id`,
+      args: [leaseId, now + 180_000, id, now]
+    });
+    const row = rows[0];
+    return row ? {
+      startedAt: row.provision_started_at === null ? null : Number(row.provision_started_at),
+      channelId: row.provision_channel_id === null ? null : String(row.provision_channel_id)
+    } : null;
+  }
+
+  public async markManagedAttempt(id: string, leaseId: string, channelId: string): Promise<boolean> {
+    const result = await this.db.execute({
+      sql: `UPDATE managed_destinations SET provision_started_at = ?, provision_channel_id = ?
+            WHERE id = ? AND provision_lease_id = ?`,
+      args: [Date.now(), channelId, id, leaseId]
+    });
+    return result.rowsAffected === 1;
+  }
+
+  public async bindManagedThread(id: string, leaseId: string, channelId: string, threadId: string): Promise<boolean> {
+    const now = new Date().toISOString();
+    const [binding] = await this.db.batch([
+      {
+        sql: `INSERT INTO agent_threads (agent_key, discord_channel_id, discord_thread_id, created_at, updated_at)
+              SELECT ?, ?, ?, ?, ? FROM managed_destinations WHERE id = ? AND provision_lease_id = ?
+              ON CONFLICT(agent_key) DO UPDATE SET discord_channel_id = excluded.discord_channel_id,
+                discord_thread_id = excluded.discord_thread_id, updated_at = excluded.updated_at`,
+        args: [managedThreadKey(id), channelId, threadId, now, now, id, leaseId]
+      },
+      {
+        sql: `UPDATE managed_destinations SET provision_started_at = NULL, provision_channel_id = NULL
+              WHERE id = ? AND provision_lease_id = ?`,
+        args: [id, leaseId]
+      }
+    ], "write");
+    return binding?.rowsAffected === 1;
+  }
+
+  public async releaseManagedLease(id: string, leaseId: string, resetAttempt: boolean): Promise<void> {
+    await this.db.execute({
+      sql: `UPDATE managed_destinations SET provision_lease_id = NULL, provision_lease_until = NULL,
+              provision_started_at = CASE WHEN ? THEN NULL ELSE provision_started_at END,
+              provision_channel_id = CASE WHEN ? THEN NULL ELSE provision_channel_id END
+            WHERE id = ? AND provision_lease_id = ?`,
+      args: [resetAttempt ? 1 : 0, resetAttempt ? 1 : 0, id, leaseId]
     });
   }
 }

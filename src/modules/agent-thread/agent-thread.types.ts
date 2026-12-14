@@ -13,3 +13,12 @@ export interface AgentThreadConfig {
   agentChannelId?: string | undefined;
   agentChannelName: string;
 }
+
+export interface AgentDestination {
+  id: string;
+  threadName: string;
+}
+
+export function managedThreadKey(id: string): string {
+  return `managed:${id}`;
+}

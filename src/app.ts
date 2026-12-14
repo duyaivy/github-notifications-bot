@@ -11,6 +11,8 @@ import { GitHubService } from "./modules/github/github.service.js";
 import { GitHubController } from "./modules/github/github.controller.js";
 import { createGitHubRoutes } from "./modules/github/github.routes.js";
 import { AgentThreadRepository } from "./modules/agent-thread/agent-thread.repository.js";
+import { AgentThreadService } from "./modules/agent-thread/agent-thread.service.js";
+import { DiscordService } from "./modules/discord/discord.service.js";
 import { AgentNotifyRepository } from "./modules/agent-notify/agent-notify.repository.js";
 import { AgentNotifyService } from "./modules/agent-notify/agent-notify.service.js";
 import { AgentNotifyController } from "./modules/agent-notify/agent-notify.controller.js";
@@ -21,6 +23,9 @@ import { createOAuthRoutes, mcpMetadataPath } from "./modules/oauth/oauth.routes
 import { OAuthRepository } from "./modules/oauth/oauth.repository.js";
 import { OAuthAccessTokenVerifier } from "./modules/oauth/oauth-token.verifier.js";
 import { StaticBearerTokenVerifier } from "./modules/auth/bearer-token.verifier.js";
+import { ManagedBearerTokenVerifier } from "./modules/auth/managed-token.verifier.js";
+import { ManagedKeyRepository } from "./modules/auth/managed-key.repository.js";
+import { createDashboardRoutes } from "./modules/dashboard/dashboard.routes.js";
 import { createAgentAuthMiddleware } from "./modules/auth/auth.middleware.js";
 import { createRateLimitMiddleware } from "./modules/auth/rate-limit.middleware.js";
 import type { AgentTokenVerifier } from "./modules/auth/auth.types.js";
@@ -30,6 +35,7 @@ export interface CreateAppOptions {
   tokenVerifier?: AgentTokenVerifier;
   rateLimitMax?: number;
   rateLimitWindowMs?: number;
+  agentThreadService?: AgentThreadService;
 }
 
 export function createApp(db: DatabaseClient, options: CreateAppOptions = {}): express.Express {
@@ -38,16 +44,19 @@ export function createApp(db: DatabaseClient, options: CreateAppOptions = {}): e
   const queue = new QueueService(new QueueRepository(db));
   const github = new GitHubService(db, queue);
   const githubController = new GitHubController(github);
+  const agentThreads = new AgentThreadRepository(db);
 
   const agentNotify = new AgentNotifyService(
     db,
     queue,
     new AgentNotifyRepository(db),
-    new AgentThreadRepository(db)
+    agentThreads
   );
   const agentNotifyController = new AgentNotifyController(agentNotify);
 
-  const tokenVerifier = options.tokenVerifier ?? new StaticBearerTokenVerifier(env.AGENT_API_TOKENS);
+  const legacy = new StaticBearerTokenVerifier(env.AGENT_API_TOKENS);
+  const managedKeys = new ManagedKeyRepository(db, env.DASHBOARD_KEY_PEPPER);
+  const tokenVerifier = options.tokenVerifier ?? new ManagedBearerTokenVerifier(legacy, managedKeys);
   const agentAuth = createAgentAuthMiddleware({ verifier: tokenVerifier });
   const rateLimit = createRateLimitMiddleware({
     maxRequests: options.rateLimitMax ?? env.AGENT_RATE_LIMIT_MAX,
@@ -59,6 +68,10 @@ export function createApp(db: DatabaseClient, options: CreateAppOptions = {}): e
   app.use(requestLogger);
   app.use(createGitHubRoutes(githubController));
   app.use(createAiDocsRoutes());
+  const dashboard = createDashboardRoutes(db, managedKeys, legacy, agentThreads,
+    options.agentThreadService ?? new AgentThreadService(agentThreads, new DiscordService()));
+  if (dashboard) app.use("/dashboard", dashboard);
+  else if (env.DASHBOARD_OWNER_PASSWORD_HASH) logger.warn("Dashboard is disabled because its password hash, key pepper, or public URL is invalid or missing");
   let mcpAuth = agentAuth;
   if (env.PUBLIC_BASE_URL && env.OAUTH_OWNER_SECRET) {
     const base = new URL(env.PUBLIC_BASE_URL);
@@ -66,8 +79,9 @@ export function createApp(db: DatabaseClient, options: CreateAppOptions = {}): e
       const resource = new URL("/mcp", base.origin);
       const repository = new OAuthRepository(db, resource.href);
       app.use(createOAuthRoutes(repository, base.origin, resource.href, env.OAUTH_OWNER_SECRET));
+      const oauth = new OAuthAccessTokenVerifier(repository, tokenVerifier, resource);
       mcpAuth = createAgentAuthMiddleware({
-        verifier: new OAuthAccessTokenVerifier(repository, tokenVerifier, resource),
+        verifier: options.tokenVerifier ? oauth : new ManagedBearerTokenVerifier(legacy, managedKeys, (token) => oauth.findAccessToken(token)),
         resourceMetadataUrl: base.origin + mcpMetadataPath
       });
     }

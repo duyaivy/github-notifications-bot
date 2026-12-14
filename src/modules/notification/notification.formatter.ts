@@ -68,9 +68,8 @@ export function formatAgentNotification(notification: AgentNotification): Format
 
   const fieldsChars = fields.reduce((sum, field) => sum + field.name.length + field.value.length, 0);
   const descriptionBudget = Math.max(400, Math.min(discordEmbedDescriptionLimit, 5200 - fieldsChars));
-  const footerText = notification.accountHint
-    ? `agent:${notification.agent} • ${sanitizeLine(notification.accountHint)}`
-    : `agent:${notification.agent}`;
+  const source = notification.agent ? `agent:${notification.agent}` : `thread:${sanitizeLine(notification.destination.threadName)}`;
+  const footerText = notification.accountHint ? `${source} • ${sanitizeLine(notification.accountHint)}` : source;
 
   return {
     embeds: [
@@ -80,7 +79,7 @@ export function formatAgentNotification(notification: AgentNotification): Format
         description: trimToLimit(lines.join("\n"), descriptionBudget, "\n...truncated"),
         color: statusDisplay.color,
         author: {
-          name: agentDisplayName(notification.agent)
+          name: notification.agent ? agentDisplayName(notification.agent) : sanitizeLine(notification.destination.threadName)
         },
         ...(fields.length > 0 ? { fields } : {}),
         footer: {
