@@ -199,7 +199,7 @@ Open `<PUBLIC_BASE_URL>/dashboard` and sign in with the owner password. The dash
 | `DISCORD_AGENT_CHANNEL_ID` | Existing and optional. Set it to a text channel ID if new threads should appear under a specific parent, such as `#bot-notifications`. Otherwise the bot uses its usual AI notification channel. |
 | `AGENT_API_TOKENS`, `OAUTH_OWNER_SECRET` | Existing. Keep your current values to retain the existing bearer and OAuth integrations. Each new dashboard-issued key lives in the database. |
 
-Generate the owner password hash from the project root after installing dependencies. The prompt hides the password and passes it to the hash command through stdin.
+Generate the owner password hash from the project root after installing dependencies. Use at least eight characters, including an uppercase letter, a lowercase letter, a number, and a special character. The prompt hides the password and passes it to the hash command through stdin.
 
 ```sh
 python3 -c 'from getpass import getpass; import sys; sys.stdout.write(getpass("Dashboard owner password: "))' | npm run --silent dashboard:password-hash
@@ -215,6 +215,7 @@ Keys already configured in the environment appear by fingerprint. To assign one 
 #### Dashboard tiếng Việt
 
 - Mở `<PUBLIC_BASE_URL>/dashboard` và đăng nhập bằng mật khẩu quản trị. Giao diện mặc định tiếng Việt. Bấm **English** ở đầu trang khi cần, rồi bấm **Tiếng Việt** để đổi lại. Trình duyệt ghi nhớ lựa chọn này.
+- Khi tạo mật khẩu quản trị mới, dùng ít nhất 8 ký tự và có đủ chữ hoa, chữ thường, số và ký tự đặc biệt.
 - Dùng **Cấp khóa** để tự sinh khóa, nhập thủ công hoặc dán khóa đã có. Nhập tên thread Discord và sao chép khóa sau khi cấp. Bấm **Tạo thread ngay** nếu muốn mở thread trước thông báo đầu tiên.
 - Với khóa đang nằm trong `AGENT_API_TOKENS`, bấm **Tạo thread riêng** và xác nhận việc chuyển luồng. Các app tiếp tục dùng cùng bearer token.
 - Để bật dashboard, điền `DASHBOARD_OWNER_PASSWORD_HASH` và `DASHBOARD_KEY_PEPPER` theo lệnh ở trên rồi cấu hình `PUBLIC_BASE_URL`. Production dùng HTTPS. Giữ nguyên pepper giữa các lần triển khai để các khóa đã cấp tiếp tục hoạt động.

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { randomBytes, scryptSync } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
@@ -6,6 +7,7 @@ import type { Server } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
+import { fileURLToPath } from "node:url";
 
 const directory = await mkdtemp(path.join(os.tmpdir(), "notify-dashboard-"));
 const password = "test owner password with enough characters";
@@ -120,6 +122,25 @@ test("dashboard requires an owner password and isolates the session from bearer 
   assert.match(await page.text(), /name="password"/);
   const denied = await fetch(`${baseUrl}/dashboard/keys`, { method: "POST", redirect: "manual" });
   assert.equal(denied.status, 403);
+});
+
+test("password hash command requires eight characters and all four character categories", () => {
+  const cli = fileURLToPath(new URL("../src/modules/dashboard/password-hash.ts", import.meta.url));
+  const run = (input: string) => spawnSync(process.execPath, ["--import", "tsx", cli], { input, encoding: "utf8" });
+
+  const accepted = run("Aa1!bcde");
+  assert.equal(accepted.status, 0, accepted.stderr);
+  assert.match(accepted.stdout, /^DASHBOARD_OWNER_PASSWORD_HASH=scrypt:[a-f0-9]{32}:[a-f0-9]{64}\n$/);
+
+  for (const rejected of [
+    "Aa1!bcd", "lowercaseonly1!abcd", "UPPERCASEONLY1!ABCD", "NoDigitsHere!abcde", "OnlySpace1 abcdef",
+    "Aa1!" + "é".repeat(511)
+  ]) {
+    const result = run(rejected);
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
+    assert.match(result.stderr, /8 ký tự.*chữ hoa.*chữ thường.*số.*ký tự đặc biệt/u);
+  }
 });
 
 test("dashboard defaults to Vietnamese and keeps the selected language through sign-in and form errors", async () => {
