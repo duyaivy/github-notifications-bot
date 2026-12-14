@@ -11,7 +11,7 @@ const protectedResourcePath = "/.well-known/oauth-protected-resource";
 export const mcpMetadataPath = `${protectedResourcePath}/mcp`;
 const authorizationPath = "/oauth/authorize";
 const oauthCsp = "default-src 'none'; frame-ancestors 'none'; form-action 'self' https://chatgpt.com";
-const ownerFormCsp = `${oauthCsp}; style-src 'sha256-${createHash("sha256").update(ownerFormStyles).digest("base64")}'`;
+const ownerFormCsp = `${oauthCsp}; img-src 'self'; style-src 'sha256-${createHash("sha256").update(ownerFormStyles).digest("base64")}'`;
 const grants = ["authorization_code", "refresh_token"] as const;
 type ApprovalDenial = "origin_mismatch" | "secret_missing" | "secret_mismatch";
 const nonempty = z.string().min(1).max(2048);
@@ -250,6 +250,7 @@ function ownerForm(fields: Record<string, string | undefined>): string {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Approve ChatGPT access</title>
+<link rel="icon" href="/favicon.ico?v=github">
 <style>${ownerFormStyles}</style>
 </head>
 <body>

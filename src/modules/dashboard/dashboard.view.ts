@@ -161,7 +161,7 @@ function escapeHtml(value: string): string {
 
 function page(nonce: string, language: DashboardLanguage, title: string, content: string): string {
   return `<!doctype html><html lang="${language}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>${title} · Notify Bot</title><style nonce="${nonce}">${styles}</style></head>
+    <title>${title} · Notify Bot</title><link rel="icon" href="/favicon.ico?v=github"><style nonce="${nonce}">${styles}</style></head>
     <body>${content}<script nonce="${nonce}">${script}</script></body></html>`;
 }
 

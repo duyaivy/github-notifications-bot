@@ -50,7 +50,7 @@ export function createDashboardRoutes(
     }
     res.set({
       "Cache-Control": "no-store",
-      "Content-Security-Policy": `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'`,
+      "Content-Security-Policy": `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'`,
       // Native form posts need the same-origin Origin header for CSRF validation.
       "Referrer-Policy": "same-origin",
       "X-Content-Type-Options": "nosniff"

@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import express, { type ErrorRequestHandler, type Request, type Response } from "express";
 import { checkDatabaseReady, type DatabaseClient } from "./database/connection.js";
 import { HttpError } from "./common/http-error.js";
@@ -101,7 +102,7 @@ export function createApp(db: DatabaseClient, options: CreateAppOptions = {}): e
   }));
 
   app.get("/favicon.ico", (_req: Request, res: Response) => {
-    res.status(204).end();
+    res.sendFile(fileURLToPath(new URL("./assets/favicon.ico", import.meta.url)));
   });
 
   app.use((_req, _res, next) => {
