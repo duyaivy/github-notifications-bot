@@ -250,7 +250,7 @@ function ownerForm(fields: Record<string, string | undefined>): string {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Approve ChatGPT access</title>
-<link rel="icon" href="/favicon.ico?v=github">
+<link rel="icon" href="/favicon.ico?v=notify-bot">
 <style>${ownerFormStyles}</style>
 </head>
 <body>

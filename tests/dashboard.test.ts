@@ -119,7 +119,11 @@ test("dashboard requires an owner password and isolates the session from bearer 
   assert.equal(page.status, 200);
   assert.match(page.headers.get("cache-control") ?? "", /no-store/);
   assert.equal(page.headers.get("referrer-policy"), "same-origin");
-  assert.match(await page.text(), /name="password"/);
+  const html = await page.text();
+  assert.match(html, /<h1>Đăng nhập quản trị Notify Bot<\/h1>/);
+  assert.match(html, /name="password"[^>]+aria-describedby="password-hint"/);
+  assert.match(html, /Dùng mật khẩu quản trị do chủ bot cấu hình/);
+  assert.match(html, /href="\/favicon\.ico\?v=notify-bot"/);
   const denied = await fetch(`${baseUrl}/dashboard/keys`, { method: "POST", redirect: "manual" });
   assert.equal(denied.status, 403);
 });
@@ -159,7 +163,8 @@ test("dashboard defaults to Vietnamese and keeps the selected language through s
   assert.equal(language, "notify_dashboard_lang=en");
   const englishPage = await english.text();
   assert.match(englishPage, /<html lang="en">/);
-  assert.match(englishPage, /Owner sign-in/);
+  assert.match(englishPage, /<h1>Notify Bot admin sign-in<\/h1>/);
+  assert.match(englishPage, /Use the admin password configured by the bot owner/);
   assert.match(englishPage, /<button type="submit" name="lang" value="vi" lang="vi">Tiếng Việt<\/button>/);
   const loginResult = await form("/login", { csrf: extractCsrf(englishPage), password }, `${login}; ${language}`);
   assert.equal(loginResult.status, 303);
@@ -199,7 +204,7 @@ test("dashboard session enforces origin, CSRF, expiration and server-side logout
   assert.equal((await form("/keys", { ...formData, csrf: "invalid" }, session.cookie)).status, 403);
   assert.equal((await form("/keys", { ...formData, csrf: session.csrf }, session.cookie, "https://other.example.test")).status, 403);
   assert.equal((await form("/logout", { csrf: session.csrf }, session.cookie)).status, 303);
-  assert.match(await (await dashboard(session.cookie)).text(), /Owner sign-in/);
+  assert.match(await (await dashboard(session.cookie)).text(), /Notify Bot admin sign-in/);
 
   const expired = await signIn();
   await db.execute("UPDATE dashboard_sessions SET expires_at = 0");

@@ -29,15 +29,17 @@ export interface DashboardPageData {
 
 export function loginPage(nonce: string, language: DashboardLanguage, csrf: string, error?: string): string {
   const t = (english: string) => escapeHtml(dashboardText(language, english));
-  return page(nonce, language, t("Owner sign-in"), `<main class="login" id="main">
+  const title = t("Notify Bot admin sign-in");
+  return page(nonce, language, title, `<main class="login" id="main">
     <section class="panel login-card">
       <div class="login-header">${brand}${languageButton(language, t)}</div>
-      <h1>${t("Owner sign-in")}</h1>
+      <h1>${title}</h1>
       ${error ? `<p class="alert" role="alert">${t(error)}</p>` : ""}
       <form method="post" action="/dashboard/login" class="stack">
         ${csrfInput(csrf)}
-        <label for="password">${t("Dashboard password")}</label>
-        <input id="password" name="password" type="password" autocomplete="current-password" required autofocus>
+        <label for="password">${t("Admin password")}</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" aria-describedby="password-hint" required autofocus>
+        <p class="hint" id="password-hint">${t("Use the admin password configured by the bot owner.")}</p>
         <button class="primary">${t("Sign in")}</button>
       </form>
     </section>
@@ -50,7 +52,7 @@ export function dashboardPage(nonce: string, language: DashboardLanguage, csrf: 
   const managed = data.keys.map((key) => keyRow(key, csrf, t)).join("");
   const legacy = data.legacyKeys.map((key) => legacyRow(key, csrf, t)).join("");
   const confirmation = data.legacyConfirmation;
-  return page(nonce, language, t("Discord notification keys"), `<header class="top"><div class="frame top-inner">
+  return page(nonce, language, `${t("Discord notification keys")} · Notify Bot`, `<header class="top"><div class="frame top-inner">
     <a class="home" href="/dashboard">${brand}</a>
     <div class="top-actions">${issuedKey ? "" : languageButton(language, t)}
       <form method="post" action="/dashboard/logout">${csrfInput(csrf)}<button>${t("Sign out")}</button></form>
@@ -161,7 +163,7 @@ function escapeHtml(value: string): string {
 
 function page(nonce: string, language: DashboardLanguage, title: string, content: string): string {
   return `<!doctype html><html lang="${language}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>${title} · Notify Bot</title><link rel="icon" href="/favicon.ico?v=github"><style nonce="${nonce}">${styles}</style></head>
+    <title>${title}</title><link rel="icon" href="/favicon.ico?v=notify-bot"><style nonce="${nonce}">${styles}</style></head>
     <body>${content}<script nonce="${nonce}">${script}</script></body></html>`;
 }
 

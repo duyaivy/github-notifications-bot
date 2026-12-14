@@ -4,8 +4,9 @@ export const dashboardLanguageCookie = "notify_dashboard_lang";
 
 const vietnamese: Readonly<Record<string, string>> = {
   "Language": "Ngôn ngữ",
-  "Owner sign-in": "Đăng nhập quản trị",
-  "Dashboard password": "Mật khẩu quản trị",
+  "Notify Bot admin sign-in": "Đăng nhập quản trị Notify Bot",
+  "Admin password": "Mật khẩu quản trị",
+  "Use the admin password configured by the bot owner.": "Dùng mật khẩu quản trị do chủ bot cấu hình.",
   "Sign in": "Đăng nhập",
   "Sign out": "Đăng xuất",
   "Discord notification keys": "Khóa thông báo Discord",
