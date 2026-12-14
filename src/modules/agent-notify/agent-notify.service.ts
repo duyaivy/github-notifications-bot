@@ -3,6 +3,7 @@ import { HttpError } from "../../common/http-error.js";
 import { logger } from "../../common/logger.js";
 import type { DatabaseClient } from "../../database/connection.js";
 import type { AgentThreadRepository } from "../agent-thread/agent-thread.repository.js";
+import { managedThreadKey, type AgentDestination } from "../agent-thread/agent-thread.types.js";
 import type { AgentKey, AgentNotification } from "../notification/notification.types.js";
 import type { QueueService } from "../queue/queue.service.js";
 import type { AgentNotifyRepository } from "./agent-notify.repository.js";
@@ -18,6 +19,7 @@ import {
 
 export interface EnqueueAgentNotificationOptions {
   defaultAgent?: AgentKey | undefined;
+  destination?: AgentDestination | undefined;
   headerIdempotencyKey?: string | undefined;
 }
 
@@ -41,14 +43,17 @@ export class AgentNotifyService {
 
     const input = parsed.data;
     const rawAgent = input.agent ?? options.defaultAgent;
-    if (!rawAgent) {
-      throw new HttpError(400, `agent is required. Valid values: ${CANONICAL_AGENTS.join(", ")}`);
-    }
-
-    const agent = normalizeAgentKey(rawAgent);
-    if (!agent) {
+    const { destination } = options;
+    const agent = rawAgent ? normalizeAgentKey(rawAgent) : null;
+    if (rawAgent && !agent) {
       throw new HttpError(400, `Unsupported agent "${rawAgent}". Valid values: ${CANONICAL_AGENTS.join(", ")}`);
     }
+    const routing = destination ? { agent, destination } : agent ? { agent } : null;
+    if (!routing) {
+      throw new HttpError(400, `agent is required. Valid values: ${CANONICAL_AGENTS.join(", ")}`);
+    }
+    const threadName = routing.destination ? routing.destination.threadName : routing.agent;
+    const routeKey = routing.destination ? managedThreadKey(routing.destination.id) : routing.agent;
 
     const status = normalizeAgentStatus(input.status);
     if (!status) {
@@ -60,7 +65,7 @@ export class AgentNotifyService {
     const notification: AgentNotification = {
       type: "agent.notification",
       deliveryId,
-      agent,
+      ...routing,
       status,
       title: input.title,
       ...(input.task !== undefined ? { task: input.task } : {}),
@@ -88,7 +93,7 @@ export class AgentNotifyService {
         duplicate: false,
         jobId,
         agent,
-        threadName: agent,
+        threadName,
         status,
         queueStatus: "pending"
       };
@@ -96,24 +101,24 @@ export class AgentNotifyService {
 
     const transaction = await this.db.transaction("write");
     try {
-      const inserted = await this.repository.insertDeliveryIfNew(transaction, agent, idempotencyKey);
+      const inserted = await this.repository.insertDeliveryIfNew(transaction, routeKey, idempotencyKey);
       if (!inserted) {
-        const existingJobId = await this.repository.findDeliveryJobId(transaction, agent, idempotencyKey);
+        const existingJobId = await this.repository.findDeliveryJobId(transaction, routeKey, idempotencyKey);
         await transaction.commit();
-        const existingJob = existingJobId !== null ? await this.repository.getAgentJobStatus(existingJobId) : null;
+        const existingJob = existingJobId !== null ? await this.repository.getAgentJobStatus(existingJobId, destination) : null;
         return {
           accepted: true,
           duplicate: true,
           jobId: existingJobId,
-          agent,
-          threadName: agent,
+          agent: existingJob ? existingJob.agent : agent,
+          threadName,
           status: existingJob?.notificationStatus ?? status,
           queueStatus: existingJob?.status ?? "pending"
         };
       }
 
       const jobId = await this.queue.enqueue(notification, transaction);
-      await this.repository.setDeliveryJobId(transaction, agent, idempotencyKey, jobId);
+      await this.repository.setDeliveryJobId(transaction, routeKey, idempotencyKey, jobId);
       await transaction.commit();
 
       logger.info({ queueJobId: jobId, agent, status, idempotent: true }, "agent notification enqueued");
@@ -122,7 +127,7 @@ export class AgentNotifyService {
         duplicate: false,
         jobId,
         agent,
-        threadName: agent,
+        threadName,
         status,
         queueStatus: "pending"
       };
@@ -132,11 +137,18 @@ export class AgentNotifyService {
     }
   }
 
-  public async getJobStatus(jobId: number): Promise<AgentJobStatusResult | null> {
-    return this.repository.getAgentJobStatus(jobId);
+  public async getJobStatus(jobId: number, destination?: AgentDestination): Promise<AgentJobStatusResult | null> {
+    return this.repository.getAgentJobStatus(jobId, destination);
   }
 
-  public async listAgents(): Promise<{ agents: AgentListEntry[] }> {
+  public async listAgents(destination?: AgentDestination): Promise<{ agents: AgentListEntry[] }> {
+    if (destination) {
+      const bound = await this.agentThreads.findByAgent(managedThreadKey(destination.id));
+      return { agents: [{
+        agent: null, threadName: destination.threadName, discordChannelId: bound?.discordChannelId ?? null,
+        discordThreadId: bound?.discordThreadId ?? null, updatedAt: bound?.updatedAt ?? null
+      }] };
+    }
     const threads = await this.agentThreads.listAll();
     const byKey = new Map(threads.map((thread) => [thread.agentKey, thread]));
 

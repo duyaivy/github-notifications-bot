@@ -21,17 +21,17 @@ export function buildLlmsTxt(baseUrl: string): string {
 
 > Send task completion, approval-needed, and status notifications from AI agents (Muse, ChatGPT, Gemini, Claude, Codex, Cursor) to dedicated Discord threads.
 
-## Routing Rule (Important)
-- Every AI platform has ONE fixed Discord thread in the AI notifications channel (for example: \`muse\`, \`chatgpt\`, \`gemini\`).
-- ALWAYS pass your canonical platform name in \`agent\`: ${CANONICAL_AGENTS.map((a) => `\`${a}\``).join(", ")}.
-- NEVER include your user account name, email, session ID, or task name inside \`agent\`. Put task details in \`task\`, \`title\`, \`summary\`, \`actionNeeded\`, and \`fields\`. This guarantees notifications stay in the same thread even when the user switches accounts.
+## Discord routing
+- A dashboard API key is bound to one named Discord thread. Omit \`agent\` unless you want to include your canonical platform as metadata. The key selects the destination.
+- Legacy credentials and OAuth use canonical platform threads: ${CANONICAL_AGENTS.map((a) => `\`${a}\``).join(", ")}. Pass the platform in \`agent\` when your credential does not supply a default.
+- Put task details in \`task\`, \`title\`, \`summary\`, \`actionNeeded\`, and \`fields\`.
 
 ## Authentication
 All notification and MCP endpoints require a Bearer token:
 \`\`\`
 Authorization: Bearer <YOUR_AGENT_TOKEN>
 \`\`\`
-If the server issued an agent-bound token (for example bound to \`muse\`), \`agent\` may be omitted and defaults to that bound platform.
+The owner can issue a named-thread key at \`/dashboard\`. A legacy token bound to a platform such as \`muse\` supplies a default \`agent\`.
 
 ## Base URL
 \`${baseUrl}\`
@@ -46,7 +46,7 @@ Headers:
 - Optional \`Idempotency-Key: <unique-key>\`
 
 Request Body Fields:
-- \`agent\` (string, required unless token-bound): One of ${CANONICAL_AGENTS.join(", ")}
+- \`agent\` (string, optional for dashboard keys or credentials with a default platform): One of ${CANONICAL_AGENTS.join(", ")}
 - \`status\` (string, optional, default \`"completed"\`):
   - \`"completed"\`: Task finished
   - \`"needs_approval"\`: Paused waiting for user approval, confirmation, login, or payment
@@ -102,10 +102,12 @@ Response (\`202 Accepted\`):
 }
 \`\`\`
 
+For a dashboard key, \`threadName\` is the assigned Discord thread name. The response returns \`agent: null\` when the request omits a platform.
+
 ### 2. Check Delivery Status
 \`GET ${baseUrl}/api/v1/notifications/{jobId}\`
 
-### 3. List Canonical Agents & Bound Threads
+### 3. List Discord notification threads
 \`GET ${baseUrl}/api/v1/threads\`
 
 ## MCP Endpoint (Streamable HTTP)
@@ -113,7 +115,7 @@ Response (\`202 Accepted\`):
 - Auth: \`Authorization: Bearer <YOUR_AGENT_TOKEN>\`
 - Tools:
   - \`send_notification\`: Queue a notification to Discord
-  - \`list_agents\`: List canonical agents and active Discord thread bindings
+  - \`list_agents\`: Show the assigned Discord thread or list canonical bindings for legacy credentials
   - \`get_notification_status\`: Check delivery status for a queued \`jobId\`
 
 ## Machine-Readable Schema
@@ -129,7 +131,7 @@ export function buildOpenApiSpec(baseUrl: string): Record<string, unknown> {
       title: "Discord Notify Bot — AI Agent API",
       version: "1.0.0",
       description:
-        "Queue task completion, approval-needed, and status notifications from AI agents into fixed per-AI Discord threads."
+        "Queue AI agent notifications into a thread assigned by a dashboard key or a canonical platform thread."
     },
     servers: [{ url: baseUrl }],
     security: [{ bearerAuth: [] }],
@@ -138,7 +140,7 @@ export function buildOpenApiSpec(baseUrl: string): Record<string, unknown> {
         bearerAuth: {
           type: "http",
           scheme: "bearer",
-          description: "Bearer token configured in AGENT_API_TOKENS"
+          description: "Dashboard-issued bearer key or a legacy bearer token from AGENT_API_TOKENS"
         }
       },
       schemas: {
@@ -187,8 +189,8 @@ export function buildOpenApiSpec(baseUrl: string): Record<string, unknown> {
             accepted: { type: "boolean" },
             duplicate: { type: "boolean" },
             jobId: { type: ["integer", "null"] },
-            agent: { $ref: "#/components/schemas/AgentKey" },
-            threadName: { $ref: "#/components/schemas/AgentKey" },
+            agent: { anyOf: [{ $ref: "#/components/schemas/AgentKey" }, { type: "null" }] },
+            threadName: { type: "string", description: "Assigned Discord thread name" },
             status: { $ref: "#/components/schemas/AgentStatus" },
             queueStatus: { type: "string", enum: ["pending", "processing", "completed", "failed"] }
           }
@@ -201,7 +203,7 @@ export function buildOpenApiSpec(baseUrl: string): Record<string, unknown> {
             attempts: { type: "integer" },
             maxAttempts: { type: "integer" },
             lastError: { type: ["string", "null"] },
-            agent: { $ref: "#/components/schemas/AgentKey" },
+            agent: { anyOf: [{ $ref: "#/components/schemas/AgentKey" }, { type: "null" }] },
             notificationStatus: { $ref: "#/components/schemas/AgentStatus" },
             createdAt: { type: "string", format: "date-time" },
             updatedAt: { type: "string", format: "date-time" },
@@ -296,11 +298,11 @@ export function buildOpenApiSpec(baseUrl: string): Record<string, unknown> {
       },
       "/api/v1/threads": {
         get: {
-          summary: "List canonical AI agent keys and bound Discord threads",
+          summary: "List available Discord notification threads",
           operationId: "listAgentThreads",
           responses: {
             "200": {
-              description: "Canonical agents and their Discord thread IDs"
+              description: "The dashboard key's assigned thread or the canonical threads available to a legacy credential"
             }
           }
         }
@@ -317,6 +319,7 @@ export function buildAiDocsHtml(baseUrl: string): string {
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Discord Notify Bot — AI Agent Docs</title>
+  <link rel="icon" href="/favicon.ico?v=github" />
   <style>
     :root { color-scheme: light dark; font-family: system-ui, -apple-system, sans-serif; line-height: 1.5; }
     body { max-width: 860px; margin: 2rem auto; padding: 0 1rem; }

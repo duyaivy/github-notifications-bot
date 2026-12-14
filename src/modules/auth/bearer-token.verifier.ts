@@ -4,7 +4,7 @@ import { normalizeAgentKey } from "../agent-notify/agent-notify.types.js";
 import type { AgentKey } from "../notification/notification.types.js";
 import type { AgentTokenVerifier, AuthInfo } from "./auth.types.js";
 
-interface ConfiguredBearerToken {
+export interface ConfiguredBearerToken {
   digest: Buffer;
   tokenId: string;
   clientId: string;
@@ -23,19 +23,7 @@ export function parseAgentApiTokens(rawTokens: string | undefined): ConfiguredBe
       continue;
     }
 
-    let token = trimmed;
-    let defaultAgent: AgentKey | undefined;
-
-    const colonIndex = trimmed.indexOf(":");
-    if (colonIndex > 0 && colonIndex < trimmed.length - 1) {
-      const prefix = trimmed.slice(0, colonIndex).trim();
-      const remainder = trimmed.slice(colonIndex + 1).trim();
-      const normalized = /^[a-zA-Z0-9._-]+$/.test(prefix) ? normalizeAgentKey(prefix) : null;
-      if (normalized && remainder.length > 0) {
-        defaultAgent = normalized;
-        token = remainder;
-      }
-    }
+    const { token, defaultAgent } = parseAgentApiTokenItem(trimmed);
 
     const digest = sha256Digest(token);
     const tokenId = digest.subarray(0, 8).toString("hex");
@@ -50,6 +38,18 @@ export function parseAgentApiTokens(rawTokens: string | undefined): ConfiguredBe
   return parsed;
 }
 
+export function parseAgentApiTokenItem(value: string): { token: string; defaultAgent?: AgentKey } {
+  const token = value.trim();
+  const colonIndex = token.indexOf(":");
+  if (colonIndex > 0 && colonIndex < token.length - 1) {
+    const prefix = token.slice(0, colonIndex).trim();
+    const remainder = token.slice(colonIndex + 1).trim();
+    const defaultAgent = /^[a-zA-Z0-9._-]+$/.test(prefix) ? normalizeAgentKey(prefix) : null;
+    if (defaultAgent && remainder) return { token: remainder, defaultAgent };
+  }
+  return { token };
+}
+
 export class StaticBearerTokenVerifier implements AgentTokenVerifier {
   private readonly tokens: ConfiguredBearerToken[];
 
@@ -61,25 +61,34 @@ export class StaticBearerTokenVerifier implements AgentTokenVerifier {
     return this.tokens.length > 0;
   }
 
-  public async verifyAccessToken(token: string): Promise<AuthInfo> {
-    if (!this.isConfigured()) {
-      throw new InvalidTokenError("Agent API authentication is not configured");
-    }
+  public entries(): ConfiguredBearerToken[] {
+    return Array.from(new Map(this.tokens.map((entry) => [entry.digest.toString("hex"), entry])).values());
+  }
 
-    const candidateDigest = sha256Digest(token);
+  public findById(id: string): ConfiguredBearerToken | undefined {
+    const matches = this.entries().filter((entry) => entry.tokenId === id);
+    return matches.length === 1 ? matches[0] : undefined;
+  }
+
+  public match(token: string): ConfiguredBearerToken | null {
     let matched: ConfiguredBearerToken | null = null;
-
-    // Compare every configured token hash without short-circuiting.
+    const candidateDigest = sha256Digest(token);
     for (const entry of this.tokens) {
-      if (candidateDigest.length === entry.digest.length && crypto.timingSafeEqual(candidateDigest, entry.digest)) {
-        matched = entry;
-      }
+      if (crypto.timingSafeEqual(candidateDigest, entry.digest)) matched = entry;
     }
+    return matched;
+  }
 
+  public async verifyAccessToken(token: string): Promise<AuthInfo> {
+    if (!this.isConfigured()) throw new InvalidTokenError("Agent API authentication is not configured");
+    const matched = this.match(token);
     if (!matched) {
       throw new InvalidTokenError("Invalid bearer token");
     }
+    return this.authInfo(matched);
+  }
 
+  public authInfo(matched: ConfiguredBearerToken): AuthInfo {
     return {
       token: matched.tokenId,
       clientId: matched.clientId,
@@ -93,6 +102,6 @@ export class StaticBearerTokenVerifier implements AgentTokenVerifier {
   }
 }
 
-function sha256Digest(value: string): Buffer {
+export function sha256Digest(value: string): Buffer {
   return crypto.createHash("sha256").update(value, "utf8").digest();
 }

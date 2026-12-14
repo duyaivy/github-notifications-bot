@@ -14,22 +14,24 @@ export class OAuthAccessTokenVerifier implements AgentTokenVerifier {
   }
 
   async verifyAccessToken(token: string): Promise<AuthInfo> {
-    if (this.fallback.isConfigured()) {
+    if (await this.fallback.isConfigured()) {
       try {
         return await this.fallback.verifyAccessToken(token);
       } catch (error) {
         if (!(error instanceof InvalidTokenError)) throw error;
       }
     }
-    if (!/^[A-Za-z0-9_-]{43}$/.test(token)) {
-      throw new InvalidTokenError("Invalid bearer token");
-    }
+    const auth = await this.findAccessToken(token);
+    if (!auth) throw new InvalidTokenError("Invalid bearer token");
+    return auth;
+  }
+
+  async findAccessToken(token: string): Promise<AuthInfo | null> {
+    if (!/^[A-Za-z0-9_-]{43}$/.test(token)) return null;
     const grant = await this.repository.findAccessToken(token).catch(() => {
       throw new Error("OAuth access token lookup failed");
     });
-    if (!grant) {
-      throw new InvalidTokenError("Invalid bearer token");
-    }
+    if (!grant) return null;
 
     const clientId = String(grant.client_id);
     return {

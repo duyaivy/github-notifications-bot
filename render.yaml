@@ -41,3 +41,7 @@ services:
         sync: false
       - key: OAUTH_OWNER_SECRET
         sync: false
+      - key: DASHBOARD_OWNER_PASSWORD_HASH
+        sync: false
+      - key: DASHBOARD_KEY_PEPPER
+        sync: false

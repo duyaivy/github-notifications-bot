@@ -17,10 +17,22 @@ const discordContentLimit = 2000;
 const maxArchivedThreadPages = 20;
 
 export class DiscordService {
-  public async getChannel(channelId: string): Promise<DiscordChannelInfo> {
+  private botUserId: string | undefined;
+
+  public async getBotUserId(signal?: AbortSignal): Promise<string> {
+    if (this.botUserId) return this.botUserId;
+    const response = await this.request(`${discordApiBaseUrl}/users/@me`, { method: "GET", headers: this.headers(), signal: signal ?? null });
+    const user = (await response.json()) as { id?: unknown } | null;
+    if (typeof user?.id !== "string") throw new DiscordApiError("Discord returned an invalid bot user", { retryable: true });
+    this.botUserId = user.id;
+    return user.id;
+  }
+
+  public async getChannel(channelId: string, signal?: AbortSignal): Promise<DiscordChannelInfo> {
     const response = await this.request(`${discordApiBaseUrl}/channels/${encodeURIComponent(channelId)}`, {
       method: "GET",
-      headers: this.headers()
+      headers: this.headers(),
+      signal: signal ?? null
     });
 
     const parsed = (await response.json()) as unknown;
@@ -75,10 +87,11 @@ export class DiscordService {
     return channel;
   }
 
-  public async listActiveGuildThreads(guildId: string): Promise<DiscordThread[]> {
+  public async listActiveGuildThreads(guildId: string, signal?: AbortSignal): Promise<DiscordThread[]> {
     const response = await this.request(`${discordApiBaseUrl}/guilds/${encodeURIComponent(guildId)}/threads/active`, {
       method: "GET",
-      headers: this.headers()
+      headers: this.headers(),
+      signal: signal ?? null
     });
 
     const parsed = (await response.json()) as unknown;
@@ -92,7 +105,7 @@ export class DiscordService {
     return parsed.threads.map(parseDiscordThread).filter((thread): thread is DiscordThread => thread !== null);
   }
 
-  public async listPublicArchivedThreads(channelId: string): Promise<DiscordThread[]> {
+  public async listPublicArchivedThreads(channelId: string, signal?: AbortSignal): Promise<DiscordThread[]> {
     const collected: DiscordThread[] = [];
     let before: string | undefined;
 
@@ -106,7 +119,8 @@ export class DiscordService {
         `${discordApiBaseUrl}/channels/${encodeURIComponent(channelId)}/threads/archived/public?${query.toString()}`,
         {
           method: "GET",
-          headers: this.headers()
+          headers: this.headers(),
+          signal: signal ?? null
         }
       );
 
@@ -141,7 +155,7 @@ export class DiscordService {
     });
   }
 
-  public async createThread(input: DiscordCreateThreadInput): Promise<DiscordThread> {
+  public async createThread(input: DiscordCreateThreadInput, signal?: AbortSignal): Promise<DiscordThread> {
     const body: DiscordCreateThreadBody = {
       name: input.name,
       auto_archive_duration: 10080,
@@ -151,7 +165,8 @@ export class DiscordService {
     const response = await this.request(`${discordApiBaseUrl}/channels/${encodeURIComponent(input.channelId)}/threads`, {
       method: "POST",
       headers: this.headers(),
-      body: JSON.stringify(body)
+      body: JSON.stringify(body),
+      signal: signal ?? null
     });
 
     const parsed = (await response.json()) as unknown;
@@ -309,6 +324,7 @@ function parseDiscordThread(value: unknown): DiscordThread | null {
   return {
     id: record.id,
     name: record.name,
+    ...(typeof record.owner_id === "string" ? { ownerId: record.owner_id } : {}),
     ...(record.parent_id === null || typeof record.parent_id === "string" ? { parentId: record.parent_id } : {}),
     ...(typeof metadata?.archived === "boolean" ? { archived: metadata.archived } : {}),
     ...(typeof metadata?.locked === "boolean" ? { locked: metadata.locked } : {}),

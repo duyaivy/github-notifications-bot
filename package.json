@@ -5,10 +5,11 @@
   "type": "module",
   "scripts": {
     "dev": "tsx watch src/main.ts",
-    "build": "tsc -p tsconfig.json && node -e \"require('node:fs').cpSync('src/database/migrations','dist/database/migrations',{recursive:true})\"",
+    "build": "tsc -p tsconfig.json && node -e \"const {cpSync}=require('node:fs'); for (const dir of ['database/migrations','assets']) cpSync('src/'+dir,'dist/'+dir,{recursive:true})\"",
     "start": "node dist/main.js",
     "migrate": "tsx src/database/migrate.ts",
     "migrate:prod": "node dist/database/migrate.js",
+    "dashboard:password-hash": "tsx src/modules/dashboard/password-hash.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "tsx --test tests/*.test.ts"
   },

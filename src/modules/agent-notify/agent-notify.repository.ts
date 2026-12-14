@@ -3,6 +3,7 @@ import type { DatabaseClient } from "../../database/connection.js";
 import type { DatabaseExecutor } from "../queue/queue.repository.js";
 import type { QueueJobStatus } from "../queue/queue.types.js";
 import type { AgentNotification } from "../notification/notification.types.js";
+import type { AgentDestination } from "../agent-thread/agent-thread.types.js";
 import type { AgentJobStatusResult } from "./agent-notify.types.js";
 
 export class AgentNotifyRepository {
@@ -63,15 +64,16 @@ export class AgentNotifyRepository {
     return Number(row.job_id);
   }
 
-  public async getAgentJobStatus(jobId: number): Promise<AgentJobStatusResult | null> {
+  public async getAgentJobStatus(jobId: number, destination?: AgentDestination): Promise<AgentJobStatusResult | null> {
     const result = await this.db.execute({
       sql: `
         SELECT id, payload_json, status, attempts, max_attempts, last_error, created_at, updated_at, completed_at
         FROM notification_jobs
         WHERE id = ? AND type = 'agent.notification'
+          AND json_extract(payload_json, '$.destination.id') IS ?
         LIMIT 1
       `,
-      args: [jobId]
+      args: [jobId, destination?.id ?? null]
     });
 
     const row = result.rows[0];

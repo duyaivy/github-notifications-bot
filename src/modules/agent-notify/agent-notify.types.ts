@@ -166,8 +166,8 @@ export interface EnqueueAgentNotificationResult {
   accepted: true;
   duplicate: boolean;
   jobId: number | null;
-  agent: AgentKey;
-  threadName: AgentKey;
+  agent: AgentKey | null;
+  threadName: string;
   status: AgentNotificationStatus;
   queueStatus: QueueJobStatus;
 }
@@ -178,7 +178,7 @@ export interface AgentJobStatusResult {
   attempts: number;
   maxAttempts: number;
   lastError: string | null;
-  agent: AgentKey;
+  agent: AgentKey | null;
   notificationStatus: AgentNotificationStatus;
   createdAt: string;
   updatedAt: string;
@@ -186,8 +186,8 @@ export interface AgentJobStatusResult {
 }
 
 export interface AgentListEntry {
-  agent: AgentKey;
-  threadName: AgentKey;
+  agent: AgentKey | null;
+  threadName: string;
   discordChannelId: string | null;
   discordThreadId: string | null;
   updatedAt: string | null;

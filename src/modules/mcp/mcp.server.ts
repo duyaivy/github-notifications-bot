@@ -7,7 +7,7 @@ import {
   CANONICAL_AGENTS
 } from "../agent-notify/agent-notify.types.js";
 import type { AgentNotifyService } from "../agent-notify/agent-notify.service.js";
-import { extractDefaultAgent } from "../auth/auth.types.js";
+import { extractDefaultAgent, extractDestination } from "../auth/auth.types.js";
 
 export function createNotifyMcpServer(agentNotify: AgentNotifyService): McpServer {
   const server = new McpServer({
@@ -20,12 +20,12 @@ export function createNotifyMcpServer(agentNotify: AgentNotifyService): McpServe
     {
       title: "Send Discord Notification",
       description:
-        "Queue a Discord notification into the fixed thread for an AI platform (e.g. 'muse', 'chatgpt', 'gemini', 'claude'). Always pass your canonical platform name as 'agent' and never include user account names or task names in 'agent'.",
+        "Queue a Discord notification. A dashboard API key sends to its assigned thread. Legacy keys and OAuth use the canonical AI platform supplied as agent or set by the credential.",
       inputSchema: {
         agent: z
           .enum(CANONICAL_AGENTS)
           .optional()
-          .describe("Canonical AI platform name. Always keep constant across user accounts."),
+          .describe("Canonical AI platform name. Optional for dashboard keys and credentials with a default platform."),
         status: z
           .enum(AGENT_STATUSES)
           .default("completed")
@@ -55,7 +55,8 @@ export function createNotifyMcpServer(agentNotify: AgentNotifyService): McpServe
     async (args, extra) => {
       try {
         const result = await agentNotify.enqueueNotification(args, {
-          defaultAgent: extractDefaultAgent(extra.authInfo)
+          defaultAgent: extractDefaultAgent(extra.authInfo),
+          destination: extractDestination(extra.authInfo)
         });
         return {
           content: [{ type: "text", text: JSON.stringify(result) }]
@@ -72,8 +73,8 @@ export function createNotifyMcpServer(agentNotify: AgentNotifyService): McpServe
   server.registerTool(
     "list_agents",
     {
-      title: "List Canonical AI Agents",
-      description: "List supported canonical AI agent identifiers and any bound Discord threads.",
+      title: "List Discord Notification Threads",
+      description: "List the thread assigned to your dashboard key, or canonical platform threads for legacy credentials.",
       inputSchema: {},
       annotations: {
         readOnlyHint: true,
@@ -82,8 +83,8 @@ export function createNotifyMcpServer(agentNotify: AgentNotifyService): McpServe
         openWorldHint: false
       }
     },
-    async () => {
-      const result = await agentNotify.listAgents();
+    async (_args, extra) => {
+      const result = await agentNotify.listAgents(extractDestination(extra.authInfo));
       return {
         content: [{ type: "text", text: JSON.stringify(result) }]
       };
@@ -105,8 +106,8 @@ export function createNotifyMcpServer(agentNotify: AgentNotifyService): McpServe
         openWorldHint: false
       }
     },
-    async ({ jobId }) => {
-      const status = await agentNotify.getJobStatus(jobId);
+    async ({ jobId }, extra) => {
+      const status = await agentNotify.getJobStatus(jobId, extractDestination(extra.authInfo));
       if (!status) {
         return {
           isError: true,

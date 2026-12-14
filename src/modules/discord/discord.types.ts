@@ -59,6 +59,7 @@ export interface DiscordCreateThreadBody {
 export interface DiscordThread {
   id: string;
   name: string;
+  ownerId?: string;
   parentId?: string | null;
   archived?: boolean;
   locked?: boolean;
