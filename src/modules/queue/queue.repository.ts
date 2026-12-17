@@ -1,7 +1,7 @@
 import type { InStatement, ResultSet } from "@libsql/client";
 import type { DatabaseClient } from "../../database/connection.js";
-import type { EnqueueNotificationJobInput, QueueJob, QueueJobStatus } from "./queue.types.js";
-import type { NotificationPayload } from "../notification/notification.types.js";
+import type { EnqueueNotificationJobInput, QueueJob, QueueJobStatus, QueuePayload } from "./queue.types.js";
+import type { TelegramEvent } from "../telegram/telegram.formatter.js";
 
 export interface DatabaseExecutor {
   execute(stmt: InStatement): Promise<ResultSet>;
@@ -9,7 +9,7 @@ export interface DatabaseExecutor {
 
 interface QueueJobRow {
   id: number;
-  type: NotificationPayload["type"];
+  type: QueuePayload["type"];
   payload_json: string;
   status: QueueJobStatus;
   attempts: number;
@@ -31,7 +31,7 @@ function mapJob(row: QueueJobRow): QueueJob {
   return {
     id: row.id,
     type: row.type,
-    payload: JSON.parse(row.payload_json) as NotificationPayload,
+    payload: JSON.parse(row.payload_json) as QueuePayload,
     status: row.status,
     attempts: row.attempts,
     maxAttempts: row.max_attempts,
@@ -48,31 +48,54 @@ function mapJob(row: QueueJobRow): QueueJob {
 export class QueueRepository {
   public constructor(private readonly db: DatabaseClient) {}
 
-  public async enqueue(input: EnqueueNotificationJobInput, executor: DatabaseExecutor = this.db): Promise<number> {
+  public async enqueue(input: EnqueueNotificationJobInput, executor?: DatabaseExecutor, telegram?: TelegramEvent): Promise<number> {
     const now = nowIso();
-    const result = await executor.execute({
+    const discord = {
       sql: `
         INSERT INTO notification_jobs (type, payload_json, status, attempts, max_attempts, available_at, created_at, updated_at)
         VALUES (?, ?, 'pending', 0, ?, ?, ?, ?)
       `,
       args: [input.type, JSON.stringify(input.payload), input.maxAttempts, input.availableAt, now, now]
-    });
+    };
+    if (!telegram) return Number((await (executor ?? this.db).execute(discord)).lastInsertRowid);
 
+    const fanout = {
+      sql: `
+        INSERT INTO notification_jobs (type, payload_json, status, attempts, max_attempts, available_at,
+                                       created_at, updated_at, telegram_dedupe_key)
+        SELECT 'telegram.notification', json_object(
+          'type', 'telegram.notification', 'chatId', p.chat_id, 'sourceId', p.source_id, 'version', p.version,
+          'text', ?, 'url', ?
+        ), 'pending', 0, ?, ?, ?, ?, CASE WHEN ? IS NOT NULL THEN json_array(?, p.chat_id) END
+        FROM telegram_sources s JOIN telegram_subscriptions p ON p.source_id = s.id
+        JOIN telegram_chats c ON c.chat_id = p.chat_id
+        WHERE s.source_key = ? AND p.granted = 1 AND p.enabled = 1 AND c.blocked = 0
+        ON CONFLICT DO NOTHING
+      `,
+      args: [telegram.text, telegram.url, input.maxAttempts, input.availableAt, now, now,
+        telegram.workflowKey ?? null, telegram.workflowKey ?? null, telegram.sourceKey]
+    };
+    if (!executor) {
+      const [result] = await this.db.batch([discord, fanout], "write");
+      return Number(result?.lastInsertRowid);
+    }
+    const result = await executor.execute(discord);
+    await executor.execute(fanout);
     return Number(result.lastInsertRowid);
   }
 
-  public async claimAvailable(limit: number, workerId: string, now = nowIso()): Promise<QueueJob[]> {
+  public async claimAvailable(limit: number, workerId: string, now = nowIso(), telegramEnabled = false): Promise<QueueJob[]> {
     const transaction = await this.db.transaction("write");
     try {
       const rows = await transaction.execute({
         sql: `
           SELECT id
           FROM notification_jobs
-          WHERE status = 'pending' AND available_at <= ?
+          WHERE status = 'pending' AND available_at <= ? AND (? OR type <> 'telegram.notification')
           ORDER BY available_at ASC, created_at ASC
           LIMIT ?
         `,
-        args: [now, limit]
+        args: [now, telegramEnabled ? 1 : 0, limit]
       });
 
       if (rows.rows.length === 0) {
@@ -110,15 +133,15 @@ export class QueueRepository {
     }
   }
 
-  public async markCompleted(jobId: number): Promise<void> {
+  public async markCompleted(job: QueueJob): Promise<void> {
     const now = nowIso();
     await this.db.execute({
       sql: `
         UPDATE notification_jobs
         SET status = 'completed', completed_at = ?, locked_at = NULL, locked_by = NULL, updated_at = ?
-        WHERE id = ?
+        WHERE id = ? AND status = 'processing' AND locked_by = ? AND locked_at = ?
       `,
-      args: [now, now, jobId]
+      args: [now, now, job.id, job.lockedBy, job.lockedAt]
     });
   }
 
@@ -134,9 +157,17 @@ export class QueueRepository {
             locked_at = NULL,
             locked_by = NULL,
             updated_at = ?
-        WHERE id = ? AND status = 'processing'
+        WHERE id = ? AND status = 'processing' AND locked_by = ? AND locked_at = ?
       `,
-      args: [errorMessage, availableAt, now, job.id]
+      args: [errorMessage, availableAt, now, job.id, job.lockedBy, job.lockedAt]
+    });
+  }
+
+  public async markDeferred(job: QueueJob, availableAt: string): Promise<void> {
+    await this.db.execute({
+      sql: `UPDATE notification_jobs SET status = 'pending', available_at = ?, updated_at = ?, locked_at = NULL, locked_by = NULL
+            WHERE id = ? AND status = 'processing' AND locked_by = ? AND locked_at = ?`,
+      args: [availableAt, nowIso(), job.id, job.lockedBy, job.lockedAt]
     });
   }
 
@@ -151,9 +182,9 @@ export class QueueRepository {
             locked_at = NULL,
             locked_by = NULL,
             updated_at = ?
-        WHERE id = ? AND status = 'processing'
+        WHERE id = ? AND status = 'processing' AND locked_by = ? AND locked_at = ?
       `,
-      args: [errorMessage, now, job.id]
+      args: [errorMessage, now, job.id, job.lockedBy, job.lockedAt]
     });
   }
 
@@ -180,7 +211,7 @@ export class QueueRepository {
 function toQueueJobRow(row: ResultSet["rows"][number]): QueueJobRow {
   return {
     id: Number(row.id),
-    type: String(row.type) as NotificationPayload["type"],
+    type: String(row.type) as QueuePayload["type"],
     payload_json: String(row.payload_json),
     status: String(row.status) as QueueJobStatus,
     attempts: Number(row.attempts),

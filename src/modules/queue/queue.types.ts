@@ -1,11 +1,22 @@
 import type { NotificationPayload } from "../notification/notification.types.js";
 
+export interface TelegramNotificationJob {
+  type: "telegram.notification";
+  chatId: number;
+  sourceId: number;
+  version: number;
+  text: string;
+  url: string | null;
+}
+
+export type QueuePayload = NotificationPayload | TelegramNotificationJob;
+
 export type QueueJobStatus = "pending" | "processing" | "completed" | "failed";
 
 export interface QueueJob {
   id: number;
-  type: NotificationPayload["type"];
-  payload: NotificationPayload;
+  type: QueuePayload["type"];
+  payload: QueuePayload;
   status: QueueJobStatus;
   attempts: number;
   maxAttempts: number;

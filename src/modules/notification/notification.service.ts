@@ -7,7 +7,7 @@ import type { QueueJob } from "../queue/queue.types.js";
 import type { RepoThreadService } from "../repo-thread/repo-thread.service.js";
 import type { WorkflowService } from "../workflow/workflow.service.js";
 import { formatNotification } from "./notification.formatter.js";
-import type { AgentNotification } from "./notification.types.js";
+import type { AgentNotification, NotificationPayload } from "./notification.types.js";
 
 export class NotificationService {
   public constructor(
@@ -18,6 +18,9 @@ export class NotificationService {
   ) {}
 
   public async process(job: QueueJob): Promise<void> {
+    if (job.payload.type === "telegram.notification") {
+      throw new Error("Telegram notifications require the Telegram delivery service");
+    }
     if (job.payload.type === "agent.notification") {
       await this.processAgentNotification(job.id, job.payload);
       return;
@@ -119,7 +122,7 @@ export class NotificationService {
   }
 }
 
-function notificationBranch(payload: Exclude<QueueJob["payload"], AgentNotification>): string | null {
+function notificationBranch(payload: Exclude<NotificationPayload, AgentNotification>): string | null {
   if (payload.type === "github.push") {
     return payload.branch;
   }

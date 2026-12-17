@@ -22,6 +22,7 @@ src/modules/auth
 src/modules/mcp
 src/modules/notification
 src/modules/discord
+src/modules/telegram
 ```
 
 ## Requirements
@@ -51,6 +52,9 @@ DISCORD_AGENT_CHANNEL_ID=
 DISCORD_AGENT_CHANNEL_NAME=ai-notifications
 AGENT_API_TOKENS=
 PUBLIC_BASE_URL=
+TELEGRAM_BOT_TOKEN=
+TELEGRAM_WEBHOOK_SECRET=
+TELEGRAM_ADMIN_USER_ID=
 AGENT_RATE_LIMIT_MAX=60
 AGENT_RATE_LIMIT_WINDOW_MS=60000
 WORKER_POLL_INTERVAL_MS=2000
@@ -97,6 +101,54 @@ The container runs migrations on startup, then starts both the HTTP server and q
 8. Set `DISCORD_CHANNEL_ID` to that channel ID.
 
 The service creates one public thread per GitHub repository inside `DISCORD_CHANNEL_ID`, then sends repository notifications to that thread. Message sends use `allowed_mentions.parse = []` to prevent accidental mentions.
+
+## Telegram Setup
+
+Telegram is optional. Set all three `TELEGRAM_*` values to enable it. Startup applies the additive migration to the existing SQLite/libSQL database. Before configuring production, use a separate test bot and database with two authorized test accounts. Topic bindings belong to the bot that created them.
+
+1. Create the bot with [@BotFather](https://t.me/BotFather). Open **Bot Settings** and enable **Topics** in private chats. Use **Edit Commands** or `/setcommands` to register `start - Mở bảng thông báo`. [Telegram private chat topics](https://core.telegram.org/bots/features#topics-in-private-chats)
+2. Export `TELEGRAM_BOT_TOKEN` in a shell on a trusted machine. Open the new bot as the owner, tap **Bắt đầu**, and send `/start`. Before registering a webhook, run the script below with `getUpdates` to read the numeric `message.from.id` from your own private message.
+
+   ```bash
+   node --input-type=module <<'NODE'
+   const response = await fetch(`https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/getUpdates`);
+   const { ok, result } = await response.json();
+   if (!ok) throw new Error("getUpdates failed");
+   for (const { message } of result) {
+     if (message?.chat?.type === "private" && message.text === "/start") {
+       console.log(message.from.id, message.from.username ?? message.from.first_name);
+     }
+   }
+   NODE
+   ```
+
+3. Set `TELEGRAM_BOT_TOKEN` to the token from BotFather, `TELEGRAM_ADMIN_USER_ID` to your numeric ID, `TELEGRAM_WEBHOOK_SECRET` to the output of `openssl rand -hex 32`, and `PUBLIC_BASE_URL` to the public HTTPS origin. Start the app, then export the same values in your shell and run the script to register the authenticated webhook. [Telegram webhook parameters](https://core.telegram.org/bots/api#setwebhook)
+
+   ```bash
+   node --input-type=module <<'NODE'
+   const { PUBLIC_BASE_URL, TELEGRAM_BOT_TOKEN, TELEGRAM_WEBHOOK_SECRET } = process.env;
+   const url = new URL("/webhooks/telegram", PUBLIC_BASE_URL);
+   if (url.protocol !== "https:") throw new Error("PUBLIC_BASE_URL must use HTTPS");
+   const response = await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/setWebhook`, {
+     method: "POST",
+     headers: { "content-type": "application/json" },
+     body: JSON.stringify({
+       url: url.href,
+       secret_token: TELEGRAM_WEBHOOK_SECRET,
+       allowed_updates: ["message", "callback_query"]
+     })
+   });
+   if (!(await response.json()).ok) throw new Error("setWebhook failed");
+   console.log("Webhook registered");
+   NODE
+   ```
+
+4. Send `/start` as the owner, choose **Tạo link mời**, select sources, then choose **Tạo link**. Forward it privately. Each link expires after 24 hours and can be redeemed by one account. **Link mời đang mở** lists unused links you can cancel. **Người đã tham gia** lets you revoke a recipient's access.
+5. Have the two test accounts open different invites, tap **Bắt đầu**, and enable a source. Send a push, a completed workflow run, and canonical and named AI events for the selected sources. Check that notifications go to separate private topics, a second workflow attempt gets its own summary, and disabled or revoked subscriptions stop receiving queued notifications.
+
+Telegram uses its own per-recipient queue jobs. A successful send is recorded independently. If Telegram accepts a message and its response is lost, a retry can duplicate that message because `sendMessage` has no idempotency key. A notification already in flight may arrive after a subscription is turned off or revoked.
+
+If Topics is disabled, enable it in BotFather and send another test event. If topic creation has an uncertain result, the worker pauses delivery for that chat and source to avoid creating a duplicate topic. With the recipient, inspect the chat and identify the topic by its label. With the worker stopped, repair the matching `telegram_subscriptions` row using `chat_id` and `source_id` from `telegram_sources`: set `topic_id` to the confirmed topic's numeric thread ID and `topic_state` to NULL. If you confirm that no topic was created, clear `topic_state` and leave `topic_id` NULL so the next delivery can create it. [Telegram private topic links](https://core.telegram.org/bots/api#createforumtopic)
 
 ## Repository Threads
 

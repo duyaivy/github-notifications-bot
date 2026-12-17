@@ -171,6 +171,11 @@ export function parseGitHubWorkflowRunPayload(input: unknown): GitHubWorkflowRun
   const actor = nullableRecord(workflowRun, "actor");
   const sender = requireRecord(input, "sender");
 
+  const attempt = workflowRun.run_attempt;
+  if (attempt !== undefined && (typeof attempt !== "number" || !Number.isSafeInteger(attempt) || attempt < 1)) {
+    throw new HttpError(400, "Invalid GitHub workflow_run payload: run_attempt must be a positive integer");
+  }
+
   return {
     action: requireString(input, "action"),
     repository: {
@@ -189,6 +194,7 @@ export function parseGitHubWorkflowRunPayload(input: unknown): GitHubWorkflowRun
       head_branch: nullableString(workflowRun, "head_branch"),
       head_sha: requireString(workflowRun, "head_sha"),
       run_number: requireNumber(workflowRun, "run_number"),
+      ...(attempt !== undefined ? { run_attempt: attempt } : {}),
       event: requireString(workflowRun, "event"),
       actor: actor
         ? {
@@ -220,6 +226,7 @@ export function normalizeWorkflowRun(payload: GitHubWorkflowRunPayload, delivery
       branch: payload.workflow_run.head_branch,
       headSha: payload.workflow_run.head_sha,
       runNumber: payload.workflow_run.run_number,
+      ...(payload.workflow_run.run_attempt !== undefined ? { runAttempt: payload.workflow_run.run_attempt } : {}),
       event: payload.workflow_run.event,
       actor: payload.workflow_run.actor?.login ?? payload.sender.login
     },

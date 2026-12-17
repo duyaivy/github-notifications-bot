@@ -15,20 +15,24 @@ import { RepoThreadRepository } from "./modules/repo-thread/repo-thread.reposito
 import { RepoThreadService } from "./modules/repo-thread/repo-thread.service.js";
 import { WorkflowRepository } from "./modules/workflow/workflow.repository.js";
 import { WorkflowService } from "./modules/workflow/workflow.service.js";
+import { createTelegramClient, telegramConfig } from "./modules/telegram/telegram.api.js";
+import { TelegramDelivery } from "./modules/telegram/telegram.delivery.js";
 
 await runMigrations();
 
 const db = createDatabaseConnection();
 await configureDatabase(db);
-const queue = new QueueService(new QueueRepository(db));
+const telegram = telegramConfig();
+const telegramClient = telegram ? createTelegramClient(telegram.token) : undefined;
+const queue = new QueueService(new QueueRepository(db), Boolean(telegram));
 const discord = new DiscordService();
 const threads = new RepoThreadService(new RepoThreadRepository(db), discord);
 const agentThreads = new AgentThreadService(new AgentThreadRepository(db), discord);
-const app = createApp(db, { agentThreadService: agentThreads });
+const app = createApp(db, { agentThreadService: agentThreads, ...(telegramClient ? { telegramClient } : {}) });
 const workflowRepository = new WorkflowRepository(db);
 const workflows = new WorkflowService(workflowRepository, discord);
 const notifications = new NotificationService(threads, discord, workflows, agentThreads);
-const worker = new QueueWorker(queue, notifications);
+const worker = new QueueWorker(queue, notifications, telegramClient ? new TelegramDelivery(db, telegramClient) : undefined);
 
 let shuttingDown = false;
 let closeServerPromise: Promise<void> | null = null;

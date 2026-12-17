@@ -54,6 +54,7 @@ export interface GitHubWorkflowRunPayload {
     head_branch: string | null;
     head_sha: string;
     run_number: number;
+    run_attempt?: number;
     event: string;
     actor: {
       login: string;
