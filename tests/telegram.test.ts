@@ -53,7 +53,7 @@ let sequence = 0;
 let topicSequence = 100;
 const menus = new Map<number, {
   text: string;
-  reply_markup: { inline_keyboard: { text: string; callback_data: string }[][] };
+  reply_markup: { inline_keyboard: { text: string; callback_data?: string; url?: string }[][] };
 }>();
 const calls: { method: string; body: Record<string, unknown> }[] = [];
 const telegramSent: Record<string, unknown>[] = [];
@@ -82,11 +82,14 @@ before(async () => {
   await configureDatabase(db);
   const migrations = new URL("../src/database/migrations/", import.meta.url);
   await db.execute("CREATE TABLE schema_migrations (id TEXT PRIMARY KEY, applied_at TEXT DEFAULT CURRENT_TIMESTAMP)");
-  for (const name of (await readdir(migrations)).filter((name) => /^00[1-6]_.*\.sql$/.test(name)).sort()) {
+  for (const name of (await readdir(migrations)).filter((name) => /^00[1-7]_.*\.sql$/.test(name)).sort()) {
     await db.executeMultiple(await readFile(new URL(name, migrations), "utf8"));
     await db.execute({ sql: "INSERT INTO schema_migrations (id) VALUES (?)", args: [name] });
   }
   await db.execute("INSERT INTO repo_threads (owner, repo, discord_thread_id) VALUES ('team', 'backend', 'thread1')");
+  await db.execute("INSERT INTO telegram_sources (id, source_key, label) VALUES (1, 'agent:cursor', 'AI · Cursor')");
+  await db.execute("INSERT INTO telegram_chats (chat_id, display_name) VALUES (80, 'Người dùng cũ')");
+  await db.execute("INSERT INTO telegram_subscriptions (chat_id, source_id, enabled, topic_id) VALUES (80, 1, 1, 711)");
   namedToken = await new ManagedKeyRepository(db, env.DASHBOARD_KEY_PEPPER).issue("generate", "Client A", "");
   const existing = new QueueService(new QueueRepository(db));
   await existing.enqueue({ type: "agent.notification", deliveryId: "legacy-job", agent: "gemini", status: "completed",
@@ -137,8 +140,12 @@ function buttonTexts(chatId: number) {
 function button(chatId: number, label: string | RegExp) {
   const found = menus.get(chatId)?.reply_markup.inline_keyboard.flat().find(({ text }) =>
     typeof label === "string" ? text === label : label.test(text));
-  assert.ok(found, `Missing button ${label} in ${JSON.stringify(buttonTexts(chatId))}`);
+  assert.ok(found?.callback_data, `Missing callback button ${label} in ${JSON.stringify(buttonTexts(chatId))}`);
   return found.callback_data;
+}
+
+function sourceButtons(chatId: number) {
+  return buttonTexts(chatId).filter((label) => /^(✅|⬜) /.test(label));
 }
 
 async function invite(...labels: string[]) {
@@ -157,6 +164,7 @@ async function joinAndEnable(chatId: number, ...labels: string[]) {
   const token = await invite(...labels);
   await say(chatId, `/start ${token}`);
   for (const label of labels) await press(chatId, button(chatId, `⬜ ${label}`));
+  await press(chatId, button(chatId, "💾 Xác nhận"));
   return token;
 }
 
@@ -259,7 +267,8 @@ test("invitations are single-use under concurrent redemption and preserve only c
   await Promise.all([say(10, updateText), say(11, updateText)]);
   const winner = buttonTexts(10).length ? 10 : 11;
   const loser = winner === 10 ? 11 : 10;
-  assert.deepEqual(buttonTexts(winner), ["⬜ GitHub · team/backend", "🔕 Tắt tất cả"]);
+  assert.deepEqual(sourceButtons(winner), ["⬜ GitHub · team/backend"]);
+  assert.match(menus.get(winner)?.text ?? "", /\/start.*đổi lựa chọn/);
   assert.match(menus.get(loser)?.text ?? "", /hết hiệu lực/);
   await press(loser, button(winner, "⬜ GitHub · team/backend"));
   assert.deepEqual(buttonTexts(loser), []);
@@ -267,9 +276,14 @@ test("invitations are single-use under concurrent redemption and preserve only c
   const enable = button(winner, "⬜ GitHub · team/backend");
   await press(winner, enable, "once");
   await press(winner, enable, "once");
-  assert.equal(buttonTexts(winner)[0], "✅ GitHub · team/backend");
+  assert.equal(sourceButtons(winner)[0], "✅ GitHub · team/backend");
+  assert.equal((await repository.subscriptions(winner))[0]?.enabled, false);
+  assert.match(menus.get(winner)?.text ?? "", /chưa lưu/);
+  const save = button(winner, "💾 Xác nhận");
+  await press(winner, save);
+  assert.match(menus.get(winner)?.text ?? "", /Đã lưu lựa chọn/);
   await say(winner, `/start ${await invite("AI · Codex", "GitHub · team/backend")}`);
-  assert.deepEqual(buttonTexts(winner), ["⬜ AI · Codex", "✅ GitHub · team/backend", "🔕 Tắt tất cả"]);
+  assert.deepEqual(sourceButtons(winner), ["⬜ AI · Codex", "✅ GitHub · team/backend"]);
   const restarted = createDatabaseConnection();
   try {
     const readBack = await new TelegramRepository(restarted).subscriptions(winner);
@@ -279,7 +293,14 @@ test("invitations are single-use under concurrent redemption and preserve only c
   }
   await press(winner, button(winner, "🔕 Tắt tất cả"), "off-once");
   await press(winner, enable, "once");
-  assert.deepEqual(buttonTexts(winner), ["⬜ AI · Codex", "⬜ GitHub · team/backend", "🔕 Tắt tất cả"]);
+  await press(winner, save, "stale-save");
+  assert.deepEqual(sourceButtons(winner), ["⬜ AI · Codex", "⬜ GitHub · team/backend"]);
+  assert.equal((await repository.subscriptions(winner)).find((source) => source.label.includes("GitHub"))?.enabled, true);
+  await press(winner, button(winner, "💾 Xác nhận"));
+  assert.ok((await repository.subscriptions(winner)).every(({ enabled }) => !enabled));
+
+  await press(winner, button(winner, "⬜ AI · Codex"));
+  const preRevokeSave = button(winner, "💾 Xác nhận");
 
   await say(owner, "/start");
   await press(owner, button(owner, "Người đã tham gia"));
@@ -289,6 +310,7 @@ test("invitations are single-use under concurrent redemption and preserve only c
   assert.deepEqual(buttonTexts(winner), []);
   assert.match(menus.get(winner)?.text ?? "", /hết hiệu lực/);
   await press(winner, enable, "stale");
+  await press(winner, preRevokeSave);
   assert.deepEqual(await repository.subscriptions(winner), []);
 
   const canceled = await invite("AI · Codex");
@@ -304,7 +326,6 @@ test("invitations are single-use under concurrent redemption and preserve only c
   await say(loser, `/start ${expired}`);
   assert.match(menus.get(loser)?.text ?? "", /hết hiệu lực/);
   assert.equal((await db.execute({ sql: "SELECT id FROM telegram_invites WHERE token_hash = ?", args: [token] })).rows.length, 0);
-
 });
 
 test("queue preserves Discord status and isolates Telegram by chat and source through retries", async () => {
@@ -354,6 +375,29 @@ test("queue preserves Discord status and isolates Telegram by chat and source th
   assert.ok(telegramSent.some(({ text, chat_id }) => chat_id === 20 && String(text).includes("Đang chờ phê duyệt")));
   assert.equal(discordSent.filter((job) => job.id === pushResult.jobId).length, 1);
 
+  const existingTopics = telegramSent.filter((msg) => msg.chat_id === 20).map((msg) => msg.message_thread_id);
+  const extra = await invite("AI · Gemini", "AI · Luồng Client A", "GitHub · team/backend");
+  await say(20, `/start ${extra}`);
+  assert.deepEqual(sourceButtons(20), [
+    "✅ AI · Codex", "⬜ AI · Gemini", "⬜ AI · Luồng Client A", "✅ GitHub · team/backend"
+  ]);
+  await press(20, button(20, "📂 Xem chủ đề"));
+  const urls = menus.get(20)?.reply_markup.inline_keyboard.flat().flatMap(({ url }) => url ? [url] : []);
+  assert.deepEqual(new Set(urls), new Set(existingTopics.map((id) => `https://t.me/notify_test_bot/${id}`)));
+  await press(20, button(20, "⬅️ Đổi lựa chọn"));
+  const chooseGemini = button(20, "⬜ AI · Gemini");
+  const chooseClientA = button(20, "⬜ AI · Luồng Client A");
+  await Promise.all([press(20, chooseGemini), press(20, chooseClientA)]);
+  await say(20, "/start");
+  assert.ok(sourceButtons(20).includes("✅ AI · Gemini"));
+  assert.ok(sourceButtons(20).includes("✅ AI · Luồng Client A"));
+  await press(20, button(20, "✅ AI · Luồng Client A"));
+  assert.deepEqual((await repository.subscriptions(20)).filter(({ enabled }) => enabled).map(({ label }) => label),
+    ["AI · Codex", "GitHub · team/backend"]);
+  await press(20, button(20, "💾 Xác nhận"));
+  assert.deepEqual((await repository.subscriptions(20)).filter(({ enabled }) => enabled).map(({ label }) => label),
+    ["AI · Codex", "AI · Gemini", "GitHub · team/backend"]);
+
   await workflow("run-in-progress", 1, null, "in_progress");
   await workflow("run-first", 1, "failure");
   await workflow("run-first-repeat", 1, "failure");
@@ -373,11 +417,19 @@ test("queue preserves Discord status and isolates Telegram by chat and source th
   const sent = telegramSent.length;
   await push("suppressed-push");
   await press(20, button(20, "✅ GitHub · team/backend"));
+  await press(20, button(20, "💾 Xác nhận"));
+  await press(20, button(20, "📂 Xem chủ đề"));
+  assert.ok(menus.get(20)?.reply_markup.inline_keyboard.flat().some(({ url }) =>
+    url === `https://t.me/notify_test_bot/${pushMessage?.message_thread_id}`));
+  await press(20, button(20, "⬅️ Đổi lựa chọn"));
   await press(20, button(20, "⬜ GitHub · team/backend"));
+  await press(20, button(20, "💾 Xác nhận"));
   await agent("suppressed-agent", "Only for 21 after revoke");
   await say(owner, "/start");
   await press(owner, button(owner, "Người đã tham gia"));
   await press(owner, button(owner, /Thu hồi.*20/));
+  await press(20, "s:topics:0");
+  assert.deepEqual(buttonTexts(20), []);
   await advanceQueue();
   await runWorker();
   assert.equal(telegramSent.length, sent + 1);
@@ -397,6 +449,14 @@ test("queue preserves Discord status and isolates Telegram by chat and source th
   await advanceQueue();
   await runWorker();
   assert.equal(telegramSent.length, sent + 1);
+});
+
+test("migration preserves previous subscriptions and private topic links", async () => {
+  await say(80, "/start");
+  assert.deepEqual(sourceButtons(80), ["✅ AI · Cursor"]);
+  await press(80, button(80, "📂 Xem chủ đề"));
+  assert.ok(menus.get(80)?.reply_markup.inline_keyboard.flat().some(({ url }) =>
+    url === "https://t.me/notify_test_bot/711"));
 });
 
 test("delivery provisions a topic once, recreates confirmed missing bindings, and parks uncertain creates", async () => {

@@ -106,7 +106,7 @@ The service creates one public thread per GitHub repository inside `DISCORD_CHAN
 
 Telegram is optional. Set all three `TELEGRAM_*` values to enable it. Startup applies the additive migration to the existing SQLite/libSQL database. Before configuring production, use a separate test bot and database with two authorized test accounts. Topic bindings belong to the bot that created them.
 
-1. Create the bot with [@BotFather](https://t.me/BotFather). Open **Bot Settings** and enable **Topics** in private chats. Use **Edit Commands** or `/setcommands` to register `start - Mở bảng thông báo`. [Telegram private chat topics](https://core.telegram.org/bots/features#topics-in-private-chats)
+1. Create the bot with [@BotFather](https://t.me/BotFather). Open the BotFather mini app, select the bot, and enable **Threaded Mode** under **Bot Settings → Threads Settings**. Use **Edit Commands** or `/setcommands` to register `start - Mở bảng thông báo`. [Telegram private chat topics](https://core.telegram.org/bots/features#topics-in-private-chats)
 2. Export `TELEGRAM_BOT_TOKEN` in a shell on a trusted machine. Open the new bot as the owner, tap **Bắt đầu**, and send `/start`. Before registering a webhook, run the script below with `getUpdates` to read the numeric `message.from.id` from your own private message.
 
    ```bash
@@ -144,7 +144,7 @@ Telegram is optional. Set all three `TELEGRAM_*` values to enable it. Startup ap
    ```
 
 4. Send `/start` as the owner, choose **Tạo link mời**, select sources, then choose **Tạo link**. Forward it privately. Each link expires after 24 hours and can be redeemed by one account. **Link mời đang mở** lists unused links you can cancel. **Người đã tham gia** lets you revoke a recipient's access.
-5. Have the two test accounts open different invites, tap **Bắt đầu**, and enable a source. Send a push, a completed workflow run, and canonical and named AI events for the selected sources. Check that notifications go to separate private topics, a second workflow attempt gets its own summary, and disabled or revoked subscriptions stop receiving queued notifications.
+5. Have the two test accounts open different invites, tap **Bắt đầu**, select sources, and tap **Xác nhận** to save. Send a push, a completed workflow run, and canonical and named AI events for the selected sources. Use **Xem chủ đề** to open existing topics and `/start` to change subscriptions. Redeem a second invite to verify that previously saved subscriptions and topic links are preserved and new sources start unchecked. Check that disabled or revoked subscriptions stop receiving queued notifications.
 
 Telegram uses its own per-recipient queue jobs. A successful send is recorded independently. If Telegram accepts a message and its response is lost, a retry can duplicate that message because `sendMessage` has no idempotency key. A notification already in flight may arrive after a subscription is turned off or revoked.
 

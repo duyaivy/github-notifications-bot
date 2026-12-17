@@ -26,7 +26,8 @@ const inviteRequired = "Bạn cần link mời từ quản trị viên để nh�
 const inviteInvalid = "Link mời đã hết hiệu lực. Hãy nhờ quản trị viên gửi link mới nhé.";
 const adminBack = ["⬅️ Quản trị", "a:home"] as const;
 const pageSize = 12;
-type Button = readonly [label: string, data: string];
+const subscriberPageSize = 8;
+type Button = readonly [label: string, target: string | URL];
 
 export function createTelegramRoutes(
   repository: TelegramRepository, client: TelegramClient, config: { adminId: number; secret: string }
@@ -86,11 +87,7 @@ export function createTelegramRoutes(
         await adminActionMenu(chatId, msg.message_id, callback.id, action, id, value, version);
       } else if (area === "s") {
         await repository.unblock(chatId);
-        if (action === "off") await repository.turnOffAll(chatId, callback.id);
-        if (action === "set" && (value === "0" || value === "1")) {
-          await repository.setSubscription(chatId, number(id), number(version), value === "1", callback.id);
-        }
-        await subscriberMenu(chatId, msg.message_id, action === "page" ? number(id) : 0);
+        await subscriberAction(chatId, msg.message_id, callback.id, action, id, value, version);
       }
       return;
     }
@@ -224,20 +221,82 @@ export function createTelegramRoutes(
       .filter(Boolean).join("\n\n"), [...buttons, adminBack]);
   }
 
-  async function subscriberMenu(chatId: number, messageId: number | undefined, page: number, empty = inviteRequired) {
+  async function subscriberAction(
+    chatId: number, messageId: number, callbackId: string, action?: string, id?: string, value?: string, version?: string
+  ) {
+    switch (action) {
+      case "topics":
+        await topicMenu(chatId, messageId, number(id));
+        return;
+      case "save": {
+        const saved = await repository.confirmSubscriptions(chatId, number(id));
+        await subscriberMenu(chatId, messageId, 0, inviteRequired, {
+          status: saved ? "Đã lưu lựa chọn." : "Lựa chọn đã thay đổi. Hãy xem lại và xác nhận."
+        });
+        return;
+      }
+      case "choose":
+        if (value !== "0" && value !== "1") return;
+        await repository.stageSubscription(chatId, number(id), number(version), value === "1", callbackId);
+        await subscriberMenu(chatId, messageId, 0, inviteRequired, { changedSource: number(id) });
+        return;
+      case "clear":
+        await repository.stageAllOff(chatId, number(id));
+        break;
+    }
+    await subscriberMenu(chatId, messageId, action === "page" ? number(id) : 0);
+  }
+
+  async function subscriberMenu(
+    chatId: number, messageId: number | undefined, page: number, empty = inviteRequired,
+    feedback?: { changedSource?: number; status?: string }
+  ) {
     const sources = await repository.subscriptions(chatId);
-    const buttons = paginate(sources.map(({ id, label, enabled, version }) => [
-      `${enabled ? "✅" : "⬜"} ${label}`, `s:set:${id}:${enabled ? 0 : 1}:${version}`
-    ]), page, "s:page");
-    if (sources.length) buttons.push(["🔕 Tắt tất cả", "s:off"]);
+    const changedIndex = feedback?.changedSource === undefined ? -1 : sources.findIndex(({ id }) => id === feedback.changedSource);
+    if (changedIndex >= 0) page = Math.floor(changedIndex / subscriberPageSize);
+    const buttons = paginate(sources.map(({ id, label, selected, version }) => [
+      `${selected ? "✅" : "⬜"} ${label}`, `s:choose:${id}:${selected ? 0 : 1}:${version}`
+    ]), page, "s:page", subscriberPageSize);
+    const revision = sources[0]?.revision;
+    if (revision !== undefined) buttons.push(
+      ["💾 Xác nhận", `s:save:${revision}`], ["📂 Xem chủ đề", "s:topics:0"], ["🔕 Tắt tất cả", `s:clear:${revision}`]
+    );
     if (chatId === config.adminId) buttons.push(adminBack);
-    await menu(chatId, messageId, sources.length ? "🔔 Bạn muốn nhận thông báo từ đâu?" : empty, buttons);
+    const pending = sources.some(({ selected, enabled }) => selected !== enabled);
+    const text = [
+      "🔔 Chọn nguồn thông báo",
+      feedback?.status ?? (pending ? "Bạn có thay đổi chưa lưu." : ""),
+      "Bấm Xác nhận để lưu. Gõ /start để đổi lựa chọn sau này."
+    ].filter(Boolean).join("\n\n");
+    await menu(chatId, messageId, sources.length ? text : empty, buttons);
+  }
+
+  async function topicMenu(chatId: number, messageId: number, page: number) {
+    const sources = await repository.subscriptions(chatId);
+    if (!sources.length) {
+      await menu(chatId, messageId, inviteRequired, chatId === config.adminId ? [adminBack] : []);
+      return;
+    }
+    const topics = sources.filter(({ topicId }) => topicId !== null);
+    const back = ["⬅️ Đổi lựa chọn", "s:page:0"] as const;
+    if (!topics.length) {
+      await menu(chatId, messageId, "Chủ đề sẽ xuất hiện sau khi bạn nhận thông báo đầu tiên từ nguồn đã bật.", [back]);
+      return;
+    }
+    const bot = await getBotInfo();
+    if (!bot) throw new TelegramApiError(0, "uncertain");
+    const buttons = paginate(topics.map(({ label, topicId }): Button => [
+      label, new URL(`https://t.me/${bot.username}/${topicId}`)
+    ]), page, "s:topics", subscriberPageSize);
+    await menu(chatId, messageId, "📂 Chủ đề của bạn\n\nBấm vào một nguồn để mở chủ đề đã có.", [...buttons, back]);
   }
 
   async function menu(chatId: number, messageId: number | undefined, text: string, buttons: Button[] = []) {
     const body = {
       chat_id: chatId, text, link_preview_options: { is_disabled: true },
-      reply_markup: { inline_keyboard: buttons.map(([label, data]) => [{ text: limitText(label, 100), callback_data: data }]) }
+      reply_markup: { inline_keyboard: buttons.map(([label, target]) => [{
+        text: limitText(label, 100), ...(target instanceof URL ? { url: target.href } : { callback_data: target })
+      }]) }
     };
     if (messageId !== undefined) {
       try {
@@ -264,10 +323,10 @@ function number(value: string | undefined) {
   return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : 0;
 }
 
-function paginate(buttons: Button[], requested: number, prefix: string) {
-  const last = Math.max(0, Math.ceil(buttons.length / pageSize) - 1);
+function paginate(buttons: Button[], requested: number, prefix: string, size = pageSize) {
+  const last = Math.max(0, Math.ceil(buttons.length / size) - 1);
   const page = Math.min(requested, last);
-  const visible = buttons.slice(page * pageSize, (page + 1) * pageSize);
+  const visible = buttons.slice(page * size, (page + 1) * size);
   if (page > 0) visible.push(["◀️ Trang trước", `${prefix}:${page - 1}`]);
   if (page < last) visible.push(["Trang sau ▶️", `${prefix}:${page + 1}`]);
   return visible;

@@ -154,19 +154,28 @@ export class TelegramRepository {
       sql: `UPDATE telegram_subscriptions SET granted = 0, enabled = 0, version = version + 1
             WHERE chat_id = ? AND granted = 1 AND changes() = 1`,
       args: [chatId]
+    }, {
+      sql: `UPDATE telegram_chats SET subscription_draft = '{}', subscription_revision = subscription_revision + 1
+            WHERE chat_id = ? AND changes() > 0`,
+      args: [chatId]
     });
   }
 
   public async subscriptions(chatId: number) {
     const { rows } = await this.db.execute({
-      sql: `SELECT p.source_id, p.enabled, p.version, COALESCE('AI · Luồng ' || d.name, s.label) AS label
+      sql: `SELECT p.source_id, p.enabled, p.topic_id, p.version, c.subscription_revision,
+                   COALESCE(json_extract(c.subscription_draft, '$."' || p.source_id || '"'), p.enabled) AS selected,
+                   COALESCE('AI · Luồng ' || d.name, s.label) AS label
             FROM telegram_subscriptions p JOIN telegram_sources s ON s.id = p.source_id
+            JOIN telegram_chats c ON c.chat_id = p.chat_id
             LEFT JOIN managed_destinations d ON s.source_key = 'managed:' || d.id
             WHERE p.chat_id = ? AND p.granted = 1 ORDER BY label, p.source_id`,
       args: [chatId]
     });
     return rows.map((row) => ({
-      id: Number(row.source_id), label: String(row.label), enabled: Number(row.enabled) === 1, version: Number(row.version)
+      id: Number(row.source_id), label: String(row.label), enabled: Number(row.enabled) === 1,
+      selected: Number(row.selected) === 1, revision: Number(row.subscription_revision), version: Number(row.version),
+      topicId: row.topic_id === null ? null : Number(row.topic_id)
     }));
   }
 
@@ -174,20 +183,50 @@ export class TelegramRepository {
     await this.db.execute({ sql: "UPDATE telegram_chats SET blocked = 0 WHERE chat_id = ? AND blocked = 1", args: [chatId] });
   }
 
-  public async setSubscription(chatId: number, id: number, version: number, enabled: boolean, callbackId: string) {
+  public async stageSubscription(chatId: number, sourceId: number, version: number, enabled: boolean, callbackId: string) {
+    const path = `$."${sourceId}"`;
+    const choice = enabled ? 1 : 0;
     await this.applyCallback(callbackId, {
-      sql: `UPDATE telegram_subscriptions SET enabled = ?, version = version + 1
-            WHERE chat_id = ? AND source_id = ? AND version = ? AND granted = 1 AND enabled <> ? AND changes() = 1`,
-      args: [enabled ? 1 : 0, chatId, id, version, enabled ? 1 : 0]
+      sql: `UPDATE telegram_chats SET subscription_draft = json_set(subscription_draft, ?, ?),
+              subscription_revision = subscription_revision + 1
+            WHERE chat_id = ? AND changes() = 1 AND EXISTS (
+              SELECT 1 FROM telegram_subscriptions p
+              WHERE p.chat_id = telegram_chats.chat_id AND p.source_id = ? AND p.granted = 1
+                AND p.version = ? AND COALESCE(json_extract(telegram_chats.subscription_draft, ?), p.enabled) <> ?
+            )`,
+      args: [path, choice, chatId, sourceId, version, path, choice]
     });
   }
 
-  public async turnOffAll(chatId: number, callbackId: string) {
-    await this.applyCallback(callbackId, {
-      sql: `UPDATE telegram_subscriptions SET enabled = 0, version = version + 1
-            WHERE chat_id = ? AND granted = 1 AND enabled = 1 AND changes() = 1`,
-      args: [chatId]
+  public async stageAllOff(chatId: number, revision: number) {
+    await this.db.execute({
+      sql: `UPDATE telegram_chats SET subscription_draft = (
+              SELECT json_group_object(source_id, 0) FROM telegram_subscriptions
+              WHERE chat_id = telegram_chats.chat_id AND granted = 1 AND enabled = 1
+            ), subscription_revision = subscription_revision + 1
+            WHERE chat_id = ? AND subscription_revision = ?`,
+      args: [chatId, revision]
     });
+  }
+
+  public async confirmSubscriptions(chatId: number, revision: number) {
+    const [, saved] = await this.db.batch([
+      {
+        sql: `UPDATE telegram_subscriptions AS p SET enabled = choice.value, version = version + 1
+              FROM telegram_chats AS c, json_each(c.subscription_draft) AS choice
+              WHERE c.chat_id = ? AND c.subscription_revision = ? AND p.chat_id = c.chat_id
+                AND p.source_id = CAST(choice.key AS INTEGER) AND p.granted = 1 AND p.enabled <> choice.value`,
+        args: [chatId, revision]
+      },
+      {
+        sql: `UPDATE telegram_chats SET subscription_draft = '{}', subscription_revision = subscription_revision + 1
+              WHERE chat_id = ? AND subscription_revision = ? AND EXISTS (
+                SELECT 1 FROM telegram_subscriptions p WHERE p.chat_id = telegram_chats.chat_id AND p.granted = 1
+              )`,
+        args: [chatId, revision]
+      }
+    ], "write");
+    return Boolean(saved?.rowsAffected);
   }
 
   public async setupProblems() {
@@ -199,13 +238,13 @@ export class TelegramRepository {
     return new Set(rows.map((row) => String(row.topic_state)));
   }
 
-  private async applyCallback(id: string, statement: InStatement) {
+  private async applyCallback(id: string, ...statements: InStatement[]) {
     const now = Date.now();
     const [, , update] = await this.db.batch([
       { sql: "DELETE FROM telegram_callbacks WHERE expires_at <= ?", args: [now] },
       // changes() in the mutation counts this receipt insert in the same transaction.
       { sql: "INSERT OR IGNORE INTO telegram_callbacks (id, expires_at) VALUES (?, ?)", args: [id, now + 2 * dayMs] },
-      statement
+      ...statements
     ], "write");
     return Boolean(update?.rowsAffected);
   }
