@@ -57,6 +57,7 @@ export interface WorkflowJobNotification {
   job: {
     id: number;
     runId: number;
+    runAttempt?: number;
     workflowName: string;
     name: string;
     url: string;

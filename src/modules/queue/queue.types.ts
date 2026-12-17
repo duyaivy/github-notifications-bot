@@ -5,8 +5,10 @@ export interface TelegramNotificationJob {
   chatId: number;
   sourceId: number;
   version: number;
-  text: string;
+  text: string | null;
   url: string | null;
+  parseMode?: "HTML" | null;
+  workflow?: { runId: number; attempt: number } | null;
 }
 
 export type QueuePayload = NotificationPayload | TelegramNotificationJob;

@@ -65,14 +65,15 @@ export class QueueRepository {
                                        created_at, updated_at, telegram_dedupe_key)
         SELECT 'telegram.notification', json_object(
           'type', 'telegram.notification', 'chatId', p.chat_id, 'sourceId', p.source_id, 'version', p.version,
-          'text', ?, 'url', ?
+          'text', ?, 'url', ?, 'parseMode', ?, 'workflow', json(?)
         ), 'pending', 0, ?, ?, ?, ?, CASE WHEN ? IS NOT NULL THEN json_array(?, p.chat_id) END
         FROM telegram_sources s JOIN telegram_subscriptions p ON p.source_id = s.id
         JOIN telegram_chats c ON c.chat_id = p.chat_id
         WHERE s.source_key = ? AND p.granted = 1 AND p.enabled = 1 AND c.blocked = 0
         ON CONFLICT DO NOTHING
       `,
-      args: [telegram.text, telegram.url, input.maxAttempts, input.availableAt, now, now,
+      args: [telegram.text, telegram.url, telegram.parseMode ?? null, telegram.workflow ? JSON.stringify(telegram.workflow) : null,
+        input.maxAttempts, input.availableAt, now, now,
         telegram.workflowKey ?? null, telegram.workflowKey ?? null, telegram.sourceKey]
     };
     if (!executor) {

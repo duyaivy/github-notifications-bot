@@ -51,12 +51,14 @@ let baseUrl: string;
 let namedToken: string;
 let sequence = 0;
 let topicSequence = 100;
+let messageSequence = 700;
 const menus = new Map<number, {
   text: string;
   reply_markup: { inline_keyboard: { text: string; callback_data?: string; url?: string }[][] };
 }>();
 const calls: { method: string; body: Record<string, unknown> }[] = [];
 const telegramSent: Record<string, unknown>[] = [];
+const telegramEdits: Record<string, unknown>[] = [];
 const discordSent: QueueJob[] = [];
 const errors = new Map<string, InstanceType<typeof TelegramApiError>>();
 let topicsEnabled = true;
@@ -72,7 +74,12 @@ const client = {
     }
     if (method === "getMe") return { username: "notify_test_bot", has_topics_enabled: topicsEnabled };
     if (method === "createForumTopic") return { message_thread_id: ++topicSequence };
-    if (method === "sendMessage" && body.message_thread_id) telegramSent.push(body);
+    if (method === "sendMessage" && body.message_thread_id) {
+      const message_id = ++messageSequence;
+      telegramSent.push({ ...body, message_id });
+      return { message_id };
+    }
+    if (method === "editMessageText" && body.parse_mode === "HTML") telegramEdits.push(body);
     else if (method === "sendMessage" || method === "editMessageText") menus.set(chatId, body as NonNullable<ReturnType<typeof menus.get>>);
     return true;
   }
@@ -190,12 +197,27 @@ async function push(deliveryId: string) {
   });
 }
 
-function workflow(deliveryId: string, runAttempt: number, conclusion: string | null, status = "completed") {
+function workflow(deliveryId: string, runAttempt: number, conclusion: string | null, status = "completed", runId = 111) {
   return sendGitHub("workflow_run", deliveryId, {
     action: status, repository: githubRepo, sender: { login: "dev" },
     workflow_run: {
-      id: 111, name: "Kiểm thử <CI>", html_url: "https://github.example/run", status, conclusion,
+      id: runId, name: "Kiểm thử <CI>", html_url: "https://github.example/run", status, conclusion,
       head_branch: "main", head_sha: "abcdef123", run_number: 9, run_attempt: runAttempt, event: "push", actor: null
+    }
+  });
+}
+
+function workflowJob(
+  deliveryId: string, runId: number, runAttempt: number, jobId: number, status: string, conclusion: string | null, name: string
+) {
+  return sendGitHub("workflow_job", deliveryId, {
+    action: status, repository: githubRepo, sender: { login: "dev" },
+    workflow_job: {
+      id: jobId, run_id: runId, run_attempt: runAttempt, workflow_name: "Kiểm thử <CI>",
+      name, status, conclusion, head_branch: "main", head_sha: "abcdef123",
+      started_at: status === "queued" ? null : "2026-12-17T10:00:00Z",
+      completed_at: status === "completed" ? "2026-12-17T10:00:12Z" : null,
+      html_url: "https://github.example/job"
     }
   });
 }
@@ -366,9 +388,10 @@ test("queue preserves Discord status and isolates Telegram by chat and source th
   await runWorker();
   assert.equal(telegramSent.filter((msg) => msg.chat_id === 21).length, 2);
   assert.equal(telegramSent.filter((msg) => msg.chat_id === 20).length, 2);
-  const pushMessage = telegramSent.find((msg) => String(msg.text).includes("Đã đẩy thay đổi"));
+  const pushMessage = telegramSent.find((msg) => String(msg.text).includes("<b>Push</b>"));
   assert.equal(pushMessage?.chat_id, 20);
-  assert.match(String(pushMessage?.text), /<Fix> & ship/);
+  assert.equal(pushMessage?.parse_mode, "HTML");
+  assert.match(String(pushMessage?.text), /<code>abcdef1<\/code>.*&lt;Fix&gt; &amp; ship/);
   assert.deepEqual(pushMessage?.reply_markup, { inline_keyboard: [[{ text: "Xem chi tiết", url: "https://github.example/compare" }]] });
   const managedMessage = telegramSent.find((msg) => String(msg.text).includes("Only Client A"));
   assert.equal(managedMessage?.chat_id, 21);
@@ -407,7 +430,7 @@ test("queue preserves Discord status and isolates Telegram by chat and source th
     await advanceQueue();
     await runWorker();
   }
-  const results = telegramSent.filter((msg) => String(msg.text).includes("Quy trình:"));
+  const results = telegramSent.filter((msg) => String(msg.text).includes("⚙️"));
   assert.equal(results.length, 3);
   assert.ok(results.every((msg) => msg.chat_id === 20 && msg.message_thread_id === pushMessage?.message_thread_id));
   for (const label of ["Thất bại", "Đã hủy", "Thành công"]) {
@@ -457,6 +480,68 @@ test("migration preserves previous subscriptions and private topic links", async
   await press(80, button(80, "📂 Xem chủ đề"));
   assert.ok(menus.get(80)?.reply_markup.inline_keyboard.flat().some(({ url }) =>
     url === "https://t.me/notify_test_bot/711"));
+});
+
+test("Telegram edits one CI/CD card per attempt and keeps final status when older events arrive", async () => {
+  const chatId = 40;
+  const runId = 220;
+  await joinAndEnable(chatId, "GitHub · team/backend");
+  await workflow("live-run", 1, null, "queued", runId);
+  await runWorker();
+  const initial = telegramSent.find((msg) => msg.chat_id === chatId);
+  assert.ok(initial?.message_id);
+  assert.match(String(initial.text), /<b>Kiểm thử &lt;CI&gt; #9<\/b>/);
+  assert.match(String(initial.text), /Đang chờ/);
+
+  await workflowJob("live-checks", runId, 1, 1001, "completed", "success", "Detect Changes");
+  await workflowJob("live-build", runId, 1, 1002, "in_progress", null, "Build & test");
+  await advanceQueue();
+  await runWorker();
+  const editing = telegramEdits.filter((msg) => msg.chat_id === chatId).at(-1);
+  assert.equal(editing?.message_id, initial.message_id);
+  assert.match(String(editing?.text), /<b>Đang chạy<\/b>/);
+  assert.match(String(editing?.text), /Detect Changes · Thành công  <code>12s<\/code>/);
+  assert.match(String(editing?.text), /Build &amp; test · Đang chạy/);
+
+  await workflowJob("live-failed", runId, 1, 1002, "completed", "failure", "Build & test");
+  await workflow("live-completed", 1, "failure", "completed", runId);
+  await advanceQueue();
+  await runWorker();
+  const completed = telegramEdits.filter((msg) => msg.chat_id === chatId).at(-1);
+  assert.equal(completed?.message_id, initial.message_id);
+  assert.match(String(completed?.text), /❌ <b>Thất bại<\/b>/);
+  assert.match(String(completed?.text), /Build &amp; test · Thất bại/);
+  assert.equal(telegramSent.filter((msg) => msg.chat_id === chatId).length, 1);
+
+  await workflowJob("late-build", runId, 1, 1002, "queued", null, "Build & test");
+  await workflow("late-run", 1, null, "in_progress", runId);
+  await workflow("duplicate-completed", 1, "failure", "completed", runId);
+  await advanceQueue();
+  await runWorker();
+  assert.equal(telegramEdits.filter((msg) => msg.chat_id === chatId).at(-1), completed);
+
+  await workflowJob("live-rerun", runId, 2, 1101, "in_progress", null, "Rebuild");
+  await advanceQueue();
+  await runWorker();
+  const rerun = telegramSent.filter((msg) => msg.chat_id === chatId).at(-1);
+  assert.notEqual(rerun?.message_id, initial.message_id);
+  assert.equal(rerun?.message_thread_id, initial.message_thread_id);
+  assert.match(String(rerun?.text), /Lần thử 2/);
+  assert.match(String(rerun?.text), /Rebuild · Đang chạy/);
+  assert.doesNotMatch(String(rerun?.text), /Detect Changes|Build &amp; test/);
+
+  const legacyRun = 221;
+  const legacyKey = JSON.stringify([JSON.stringify(["github:team/backend", legacyRun, 1]), chatId]);
+  await db.execute({
+    sql: `INSERT INTO notification_jobs (type, payload_json, status, max_attempts, available_at, telegram_dedupe_key)
+          VALUES ('telegram.notification', '{}', 'completed', 5, '2020-01-01', ?)`,
+    args: [legacyKey]
+  });
+  const sentCount = telegramSent.length;
+  await workflowJob("legacy-completed-job", legacyRun, 1, 1201, "completed", "success", "Existing summary");
+  await advanceQueue();
+  await runWorker();
+  assert.equal(telegramSent.length, sentCount);
 });
 
 test("delivery provisions a topic once, recreates confirmed missing bindings, and parks uncertain creates", async () => {
@@ -542,7 +627,7 @@ test("delivery provisions a topic once, recreates confirmed missing bindings, an
     title: "<b>Title</b>", summary: "😀".repeat(3000), url: "javascript:alert(1)", occurredAt: ""
   });
   assert.ok(formatted && formatted.text.length <= 4096);
-  assert.match(formatted.text, /<b>Title<\/b>/);
+  assert.match(formatted.text, /&lt;b&gt;Title&lt;\/b&gt;/);
   assert.equal(formatted.url, null);
 });
 

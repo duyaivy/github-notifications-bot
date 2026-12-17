@@ -5,8 +5,10 @@ import type { DatabaseClient } from "../../database/connection.js";
 import type { QueueJob, TelegramNotificationJob } from "../queue/queue.types.js";
 import { botInfo, TelegramApiError, type TelegramClient } from "./telegram.api.js";
 import { limitText } from "./telegram.formatter.js";
+import { loadTelegramWorkflow, saveTelegramWorkflow } from "./telegram.workflow.js";
 
 const topicResult = z.object({ message_thread_id: z.number().int().safe().positive() });
+const messageResult = z.object({ message_id: z.number().int().safe().positive() });
 const uncertainTopic = "Chưa xác nhận được chủ đề Telegram. Hãy kiểm tra liên kết chủ đề trước khi gửi lại.";
 
 export class TelegramDeferred extends Error {
@@ -36,7 +38,7 @@ export class TelegramDelivery {
 
     let delay = 1100;
     try {
-      await this.deliver(job, payload);
+      if (!await this.deliver(job, payload)) delay = 0;
       await complete();
     } catch (error) {
       if (error instanceof TelegramApiError) {
@@ -59,10 +61,16 @@ export class TelegramDelivery {
   }
 
   private async deliver(job: QueueJob, payload: TelegramNotificationJob) {
-    const { chatId, sourceId, version, text, url } = payload;
+    const { chatId, sourceId, version, workflow } = payload;
     const initial = await this.eligible(job, payload);
-    if (!initial) return;
+    if (!initial) return false;
     let topicId = Number(initial.topic_id);
+    const card = workflow ? await loadTelegramWorkflow(this.db, payload, workflow, String(initial.source_key)) : undefined;
+    const message = workflow ? card : payload;
+    if (!message?.text) return false;
+    const { text, url, parseMode } = message;
+    if (card?.previous?.topicId === topicId && card.previous.text === text && card.previous.url === url) return false;
+
     if (!topicId) {
       if (initial.topic_state === "creating" || initial.topic_state === "uncertain") {
         throw new AppError(uncertainTopic);
@@ -73,7 +81,7 @@ export class TelegramDelivery {
                 AND topic_id IS NULL AND (topic_state IS NULL OR topic_state = 'disabled')`,
         args: [chatId, sourceId, version]
       });
-      if (!provisioning.rowsAffected) return;
+      if (!provisioning.rowsAffected) return false;
 
       try {
         const result = topicResult.safeParse(await this.client.call("createForumTopic", {
@@ -97,12 +105,33 @@ export class TelegramDelivery {
     }
 
     const binding = await this.eligible(job, payload);
-    if (!binding || Number(binding.topic_id) !== topicId) return;
+    if (!binding || Number(binding.topic_id) !== topicId) return false;
     try {
-      await this.client.call("sendMessage", {
-        chat_id: chatId, message_thread_id: topicId, text, link_preview_options: { is_disabled: true },
-        ...(url ? { reply_markup: { inline_keyboard: [[{ text: "Xem chi tiết", url }]] } } : {})
-      });
+      const body = {
+        chat_id: chatId, text, link_preview_options: { is_disabled: true },
+        ...(parseMode ? { parse_mode: parseMode } : {}),
+        ...(url ? { reply_markup: { inline_keyboard: [[{ text: workflow ? "Xem CI/CD trên GitHub" : "Xem chi tiết", url }]] } } : {})
+      };
+      let messageId = card?.previous?.topicId === topicId ? card.previous.messageId : undefined;
+      if (messageId) {
+        try {
+          await this.client.call("editMessageText", { ...body, message_id: messageId });
+        } catch (error) {
+          if (!(error instanceof TelegramApiError)) throw error;
+          if (error.kind === "edit_unavailable") messageId = undefined;
+          else if (error.kind !== "unchanged") throw error;
+        }
+      }
+      if (!messageId) {
+        const result = await this.client.call("sendMessage", { ...body, message_thread_id: topicId });
+        if (workflow) {
+          const sent = messageResult.safeParse(result);
+          if (!sent.success) throw new TelegramApiError(0, "uncertain");
+          messageId = sent.data.message_id;
+        }
+      }
+      if (workflow && messageId) await saveTelegramWorkflow(this.db, payload, workflow, topicId, messageId, text, url);
+      return true;
     } catch (error) {
       if (error instanceof TelegramApiError && error.kind === "missing_topic") {
         const bot = botInfo.safeParse(await this.client.call("getMe", {}));
@@ -120,7 +149,7 @@ export class TelegramDelivery {
 
   private async eligible(job: QueueJob, { chatId, sourceId, version }: TelegramNotificationJob) {
     const { rows } = await this.db.execute({
-      sql: `SELECT p.topic_id, p.topic_state, COALESCE('AI · Luồng ' || d.name, s.label) AS label, c.send_after
+      sql: `SELECT p.topic_id, p.topic_state, s.source_key, COALESCE('AI · Luồng ' || d.name, s.label) AS label, c.send_after
             FROM telegram_subscriptions p JOIN telegram_sources s ON s.id = p.source_id
             JOIN telegram_chats c ON c.chat_id = p.chat_id
             LEFT JOIN managed_destinations d ON s.source_key = 'managed:' || d.id

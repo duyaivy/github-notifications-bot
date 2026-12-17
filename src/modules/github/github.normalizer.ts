@@ -243,6 +243,7 @@ export function parseGitHubWorkflowJobPayload(input: unknown): GitHubWorkflowJob
   const owner = requireRecord(repository, "owner");
   const workflowJob = requireRecord(input, "workflow_job");
   const sender = requireRecord(input, "sender");
+  const attempt = workflowJob.run_attempt;
 
   const stepsValue = workflowJob.steps;
   const steps = Array.isArray(stepsValue)
@@ -268,6 +269,7 @@ export function parseGitHubWorkflowJobPayload(input: unknown): GitHubWorkflowJob
     workflow_job: {
       id: requireNumber(workflowJob, "id"),
       run_id: requireNumber(workflowJob, "run_id"),
+      ...(typeof attempt === "number" && Number.isSafeInteger(attempt) && attempt > 0 ? { run_attempt: attempt } : {}),
       workflow_name: nullableString(workflowJob, "workflow_name"),
       head_branch: nullableString(workflowJob, "head_branch"),
       head_sha: requireString(workflowJob, "head_sha"),
@@ -297,6 +299,7 @@ export function normalizeWorkflowJob(payload: GitHubWorkflowJobPayload, delivery
     job: {
       id: payload.workflow_job.id,
       runId: payload.workflow_job.run_id,
+      ...(payload.workflow_job.run_attempt !== undefined ? { runAttempt: payload.workflow_job.run_attempt } : {}),
       workflowName: payload.workflow_job.workflow_name ?? "Workflow",
       name: payload.workflow_job.name,
       url: payload.workflow_job.html_url,
