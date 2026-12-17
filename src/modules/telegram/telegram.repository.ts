@@ -7,11 +7,14 @@ import { agentDisplayName } from "../notification/notification.formatter.js";
 
 const dayMs = 24 * 60 * 60 * 1000;
 const activeManaged = "activated_at IS NOT NULL AND revoked_at IS NULL";
+const availableSource = `(s.source_key NOT LIKE 'managed:%' OR EXISTS (
+  SELECT 1 FROM managed_agent_keys WHERE 'managed:' || destination_id = s.source_key AND ${activeManaged}
+))`;
 
 export class TelegramRepository {
   public constructor(private readonly db: DatabaseClient) {}
 
-  public async catalog() {
+  public async refreshSources() {
     const [repos, managed] = await Promise.all([
       this.db.execute(`
         SELECT owner || '/' || repo AS name FROM repo_threads
@@ -31,12 +34,11 @@ export class TelegramRepository {
     }
     for (const key of CANONICAL_AGENTS) sources.set(`agent:${key}`, `AI · ${agentDisplayName(key)}`);
     for (const row of managed.rows) sources.set(managedThreadKey(String(row.id)), `AI · Luồng ${row.name}`);
-    const results = await this.db.batch([...sources].map(([key, label]) => ({
+    await this.db.batch([...sources].map(([key, label]) => ({
       sql: `INSERT INTO telegram_sources (source_key, label) VALUES (?, ?)
-            ON CONFLICT (source_key) DO UPDATE SET label = excluded.label RETURNING id, label`,
+            ON CONFLICT (source_key) DO UPDATE SET label = excluded.label WHERE label <> excluded.label`,
       args: [key, label]
     })), "write");
-    return results.map(({ rows }) => ({ id: Number(rows[0]?.id), label: String(rows[0]?.label) }));
   }
 
   public async createDraft(ownerId: number) {
@@ -50,10 +52,13 @@ export class TelegramRepository {
 
   public async draftSources(ownerId: number, id: number) {
     const { rows } = await this.db.execute({
-      sql: "SELECT source_ids FROM telegram_invites WHERE owner_id = ? AND id = ? AND token_hash IS NULL AND expires_at > ?",
+      sql: `SELECT s.id, s.label, EXISTS (SELECT 1 FROM json_each(i.source_ids) WHERE value = s.id) AS selected
+            FROM telegram_invites i CROSS JOIN telegram_sources s
+            WHERE i.owner_id = ? AND i.id = ? AND i.token_hash IS NULL AND i.expires_at > ? AND ${availableSource}
+            ORDER BY (s.source_key LIKE 'github:%') DESC, s.id`,
       args: [ownerId, id, Date.now()]
     });
-    return rows[0] ? new Set<number>(JSON.parse(String(rows[0].source_ids)) as number[]) : null;
+    return rows.map((row) => ({ id: Number(row.id), label: String(row.label), selected: Number(row.selected) === 1 }));
   }
 
   public async selectSource(ownerId: number, id: number, sourceId: number, enabled: boolean, callbackId: string) {
@@ -63,8 +68,9 @@ export class TelegramRepository {
                 SELECT value FROM json_each(source_ids) WHERE value <> ?
                 UNION ALL SELECT ? WHERE ?
               )
-            ) WHERE owner_id = ? AND id = ? AND token_hash IS NULL AND expires_at > ? AND changes() = 1`,
-      args: [sourceId, sourceId, enabled ? 1 : 0, ownerId, id, Date.now()]
+            ) WHERE owner_id = ? AND id = ? AND token_hash IS NULL AND expires_at > ? AND changes() = 1
+                AND EXISTS (SELECT 1 FROM telegram_sources s WHERE s.id = ? AND ${availableSource})`,
+      args: [sourceId, sourceId, enabled ? 1 : 0, ownerId, id, Date.now(), sourceId]
     });
   }
 
@@ -77,9 +83,7 @@ export class TelegramRepository {
               AND json_array_length(source_ids) > 0
               AND NOT EXISTS (
                 SELECT 1 FROM json_each(source_ids) j JOIN telegram_sources s ON s.id = j.value
-                WHERE s.source_key LIKE 'managed:%' AND NOT EXISTS (
-                  SELECT 1 FROM managed_agent_keys WHERE 'managed:' || destination_id = s.source_key AND ${activeManaged}
-                )
+                WHERE NOT ${availableSource}
               )`,
       args: [digest(token), now + dayMs, ownerId, id, now]
     });

@@ -485,3 +485,23 @@ test("delivery provisions a topic once, recreates confirmed missing bindings, an
   assert.match(formatted.text, /<b>Title<\/b>/);
   assert.equal(formatted.url, null);
 });
+
+test("invite creation reuses fresh bot details and checks permissions on stale source buttons", async () => {
+  const managed = new ManagedKeyRepository(db, env.DASHBOARD_KEY_PEPPER);
+  const token = await managed.issue("generate", "Nguồn thử thu hồi", "");
+  const key = await managed.findActive(token);
+  assert.ok(key);
+  await say(owner, "/start");
+  const getMeCalls = calls.filter(({ method }) => method === "getMe").length;
+  await press(owner, button(owner, "Tạo link mời"));
+  const stale = button(owner, "⬜ AI · Luồng Nguồn thử thu hồi");
+  await managed.revoke(key.id);
+  await press(owner, stale);
+  assert.ok(!buttonTexts(owner).some((label) => label.includes("Nguồn thử thu hồi")));
+  assert.ok(!buttonTexts(owner).includes("Tạo link"));
+
+  await press(owner, button(owner, "⬜ AI · Codex"));
+  await press(owner, button(owner, "Tạo link"));
+  assert.match(menus.get(owner)?.text ?? "", /https:\/\/t\.me\/notify_test_bot\?start=/);
+  assert.equal(calls.filter(({ method }) => method === "getMe").length, getMeCalls);
+});

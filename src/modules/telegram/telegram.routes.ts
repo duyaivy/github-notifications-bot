@@ -34,6 +34,7 @@ export function createTelegramRoutes(
   const router = express.Router();
   const expectedSecret = hash(config.secret);
   const parseJson = express.json({ limit: "256kb" });
+  let recentBot: { data: z.infer<typeof botInfo>; expiresAt: number } | undefined;
 
   router.post("/webhooks/telegram", (req, res) => {
     const secret = req.get("X-Telegram-Bot-Api-Secret-Token");
@@ -114,6 +115,7 @@ export function createTelegramRoutes(
   ) {
     switch (action) {
       case "new":
+        await repository.refreshSources();
         await picker(chatId, messageId, await repository.createDraft(chatId), 0);
         return;
       case "pick":
@@ -124,20 +126,16 @@ export function createTelegramRoutes(
         await picker(chatId, messageId, number(id), 0, { id: number(value), enabled: state === "1", callbackId });
         return;
       case "issue": {
-        if (!(await repository.draftSources(chatId, number(id)))?.size) {
-          await picker(chatId, messageId, number(id), 0, undefined, "Hãy chọn ít nhất một nguồn.");
-          return;
-        }
-        const bot = botInfo.safeParse(await client.call("getMe", {}));
-        if (!bot.success) throw new TelegramApiError(0, "uncertain");
+        const bot = await getBotInfo();
+        if (!bot) throw new TelegramApiError(0, "uncertain");
         const token = await repository.issueInvite(chatId, number(id));
         if (!token) {
           await picker(chatId, messageId, number(id), 0, undefined, "Không thể tạo link. Hãy kiểm tra lại các nguồn đã chọn.");
           return;
         }
-        const warning = bot.data.has_topics_enabled === true ? "" : `\n\n${topicsDisabled}`;
+        const warning = bot.has_topics_enabled === true ? "" : `\n\n${topicsDisabled}`;
         await menu(chatId, messageId,
-          `Gửi link riêng này cho người bạn muốn mời:\nhttps://t.me/${bot.data.username}?start=${token}\n\nLink có hiệu lực 24 giờ và chỉ một tài khoản có thể dùng.${warning}`,
+          `Gửi link riêng này cho người bạn muốn mời:\nhttps://t.me/${bot.username}?start=${token}\n\nLink có hiệu lực 24 giờ và chỉ một tài khoản có thể dùng.${warning}`,
           [adminBack]);
         return;
       }
@@ -162,10 +160,20 @@ export function createTelegramRoutes(
     }
   }
 
-  async function adminHome(chatId: number, messageId?: number) {
-    const issues = await repository.setupProblems();
+  async function fetchBotInfo() {
     const bot = botInfo.safeParse(await client.call("getMe", {}));
-    const showSetup = bot.success ? !bot.data.has_topics_enabled : issues.has("disabled");
+    if (!bot.success) return;
+    recentBot = { data: bot.data, expiresAt: Date.now() + 30_000 };
+    return bot.data;
+  }
+
+  async function getBotInfo() {
+    return recentBot && recentBot.expiresAt > Date.now() ? recentBot.data : fetchBotInfo();
+  }
+
+  async function adminHome(chatId: number, messageId?: number) {
+    const [issues, bot] = await Promise.all([repository.setupProblems(), fetchBotInfo()]);
+    const showSetup = bot ? !bot.has_topics_enabled : issues.has("disabled");
     const warnings = [
       showSetup && topicsDisabled,
       (issues.has("uncertain") || issues.has("creating")) &&
@@ -181,20 +189,20 @@ export function createTelegramRoutes(
     chatId: number, messageId: number, draft: number, page: number,
     change?: { id: number; enabled: boolean; callbackId: string }, status?: string
   ) {
-    const catalog = await repository.catalog();
-    if (change && catalog.some((source) => source.id === change.id)) {
+    if (change) {
       await repository.selectSource(chatId, draft, change.id, change.enabled, change.callbackId);
-      page = Math.floor(catalog.findIndex((source) => source.id === change.id) / pageSize);
     }
-    const selected = await repository.draftSources(chatId, draft);
-    if (!selected) {
+    const sources = await repository.draftSources(chatId, draft);
+    if (!sources.length) {
       await menu(chatId, messageId, "Phiên chọn nguồn đã kết thúc. Mở mục quản trị để tạo link mới.", [adminBack]);
       return;
     }
-    const buttons = paginate(catalog.map(({ id, label }): Button => [
-      `${selected.has(id) ? "✅" : "⬜"} ${label}`, `a:select:${draft}:${id}:${selected.has(id) ? 0 : 1}`
+    const changedIndex = change ? sources.findIndex((source) => source.id === change.id) : -1;
+    if (changedIndex >= 0) page = Math.floor(changedIndex / pageSize);
+    const buttons = paginate(sources.map(({ id, label, selected }): Button => [
+      `${selected ? "✅" : "⬜"} ${label}`, `a:select:${draft}:${id}:${selected ? 0 : 1}`
     ]), page, `a:pick:${draft}`);
-    const visibleSelected = catalog.filter(({ id }) => selected.has(id)).length;
+    const visibleSelected = sources.filter(({ selected }) => selected).length;
     await menu(chatId, messageId, `${status ? status + "\n\n" : ""}Chọn nguồn cho link mời. Đã chọn: ${visibleSelected}.`, [
       ...buttons, ...(visibleSelected ? [["Tạo link", `a:issue:${draft}`] as const] : []), adminBack
     ]);
