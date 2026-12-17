@@ -30,6 +30,9 @@ const envSchema = z.object({
   DISCORD_AGENT_CHANNEL_NAME: z.string().min(1).default("ai-notifications"),
   AGENT_API_TOKENS: optionalNonEmptyString,
   PUBLIC_BASE_URL: optionalHttpUrl,
+  TELEGRAM_BOT_TOKEN: optionalNonEmptyString,
+  TELEGRAM_WEBHOOK_SECRET: optionalNonEmptyString,
+  TELEGRAM_ADMIN_USER_ID: optionalNonEmptyString,
   DASHBOARD_OWNER_PASSWORD_HASH: optionalNonEmptyString,
   DASHBOARD_KEY_PEPPER: optionalNonEmptyString,
   OAUTH_OWNER_SECRET: optionalNonEmptyString,
@@ -41,6 +44,18 @@ const envSchema = z.object({
   WORKER_STALE_JOB_TIMEOUT_MS: z.coerce.number().int().positive().default(300000),
   GITHUB_TOKEN: optionalNonEmptyString,
   LOG_LEVEL: z.string().min(1).default("info")
+}).superRefine((values, context) => {
+  const { TELEGRAM_BOT_TOKEN: token, TELEGRAM_WEBHOOK_SECRET: secret, TELEGRAM_ADMIN_USER_ID: adminId } = values;
+  if (!token && !secret && !adminId) return;
+  if (!token || !/^\d+:[A-Za-z0-9_-]+$/.test(token)) {
+    context.addIssue({ code: "custom", path: ["TELEGRAM_BOT_TOKEN"], message: "A valid bot token is required when Telegram is configured" });
+  }
+  if (!secret || !/^[A-Za-z0-9_-]{1,256}$/.test(secret)) {
+    context.addIssue({ code: "custom", path: ["TELEGRAM_WEBHOOK_SECRET"], message: "Use 1–256 characters from A–Z, a–z, 0–9, _ and -" });
+  }
+  if (!adminId || !/^[1-9]\d*$/.test(adminId) || !Number.isSafeInteger(Number(adminId))) {
+    context.addIssue({ code: "custom", path: ["TELEGRAM_ADMIN_USER_ID"], message: "A positive numeric Telegram user ID is required" });
+  }
 });
 
 const parsed = envSchema.safeParse(process.env);

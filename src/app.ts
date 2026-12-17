@@ -30,6 +30,9 @@ import { createDashboardRoutes } from "./modules/dashboard/dashboard.routes.js";
 import { createAgentAuthMiddleware } from "./modules/auth/auth.middleware.js";
 import { createRateLimitMiddleware } from "./modules/auth/rate-limit.middleware.js";
 import type { AgentTokenVerifier } from "./modules/auth/auth.types.js";
+import { createTelegramClient, telegramConfig, type TelegramClient } from "./modules/telegram/telegram.api.js";
+import { TelegramRepository } from "./modules/telegram/telegram.repository.js";
+import { createTelegramRoutes } from "./modules/telegram/telegram.routes.js";
 import { env } from "./config/env.js";
 
 export interface CreateAppOptions {
@@ -37,12 +40,14 @@ export interface CreateAppOptions {
   rateLimitMax?: number;
   rateLimitWindowMs?: number;
   agentThreadService?: AgentThreadService;
+  telegramClient?: TelegramClient;
 }
 
 export function createApp(db: DatabaseClient, options: CreateAppOptions = {}): express.Express {
   const app = express();
 
-  const queue = new QueueService(new QueueRepository(db));
+  const telegram = telegramConfig();
+  const queue = new QueueService(new QueueRepository(db), Boolean(telegram));
   const github = new GitHubService(db, queue);
   const githubController = new GitHubController(github);
   const agentThreads = new AgentThreadRepository(db);
@@ -68,6 +73,9 @@ export function createApp(db: DatabaseClient, options: CreateAppOptions = {}): e
   app.set("trust proxy", 1);
   app.use(requestLogger);
   app.use(createGitHubRoutes(githubController));
+  if (telegram) {
+    app.use(createTelegramRoutes(new TelegramRepository(db), options.telegramClient ?? createTelegramClient(telegram.token), telegram));
+  }
   app.use(createAiDocsRoutes());
   const dashboard = createDashboardRoutes(db, managedKeys, legacy, agentThreads,
     options.agentThreadService ?? new AgentThreadService(agentThreads, new DiscordService()));

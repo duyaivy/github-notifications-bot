@@ -104,7 +104,7 @@ function agentStatusDisplay(status: AgentNotificationStatus): { label: string; c
   }
 }
 
-function agentDisplayName(agent: AgentKey): string {
+export function agentDisplayName(agent: AgentKey): string {
   switch (agent) {
     case "muse":
       return "Muse AI";

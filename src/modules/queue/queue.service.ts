@@ -1,13 +1,14 @@
 import crypto from "node:crypto";
 import { env } from "../../config/env.js";
 import type { NotificationPayload } from "../notification/notification.types.js";
+import { formatTelegramEvent } from "../telegram/telegram.formatter.js";
 import type { DatabaseExecutor, QueueRepository } from "./queue.repository.js";
 import type { QueueJob } from "./queue.types.js";
 
 export class QueueService {
   public readonly workerId = `worker-${process.pid}-${crypto.randomUUID()}`;
 
-  public constructor(private readonly repository: QueueRepository) {}
+  public constructor(private readonly repository: QueueRepository, private readonly telegramEnabled = false) {}
 
   public enqueue(payload: NotificationPayload, executor?: DatabaseExecutor): Promise<number> {
     return this.repository.enqueue({
@@ -15,15 +16,19 @@ export class QueueService {
       payload,
       maxAttempts: env.WORKER_MAX_ATTEMPTS,
       availableAt: new Date().toISOString()
-    }, executor);
+    }, executor, this.telegramEnabled ? formatTelegramEvent(payload) : undefined);
   }
 
   public claimAvailable(): Promise<QueueJob[]> {
-    return this.repository.claimAvailable(env.WORKER_BATCH_SIZE, this.workerId);
+    return this.repository.claimAvailable(env.WORKER_BATCH_SIZE, this.workerId, undefined, this.telegramEnabled);
   }
 
   public complete(job: QueueJob): Promise<void> {
-    return this.repository.markCompleted(job.id);
+    return this.repository.markCompleted(job);
+  }
+
+  public defer(job: QueueJob, availableAt: number): Promise<void> {
+    return this.repository.markDeferred(job, new Date(availableAt).toISOString());
   }
 
   public retry(job: QueueJob, errorMessage: string, retryAfterMs?: number): Promise<void> {

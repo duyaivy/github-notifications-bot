@@ -4,6 +4,8 @@ import { AppError, safeErrorMessage, toSafeError } from "../../common/errors.js"
 import { logger } from "../../common/logger.js";
 import { DiscordApiError } from "../discord/discord.errors.js";
 import type { NotificationService } from "../notification/notification.service.js";
+import { TelegramApiError } from "../telegram/telegram.api.js";
+import { TelegramDeferred, type TelegramDelivery } from "../telegram/telegram.delivery.js";
 import type { QueueService } from "./queue.service.js";
 import type { QueueJob } from "./queue.types.js";
 
@@ -12,7 +14,8 @@ export class QueueWorker {
 
   public constructor(
     private readonly queue: QueueService,
-    private readonly notifications: NotificationService
+    private readonly notifications: NotificationService,
+    private readonly telegram?: TelegramDelivery
   ) {}
 
   public requestStop(): void {
@@ -48,8 +51,13 @@ export class QueueWorker {
   private async processJob(job: QueueJob): Promise<void> {
     const start = performance.now();
     try {
-      await this.notifications.process(job);
-      await this.queue.complete(job);
+      if (job.payload.type === "telegram.notification") {
+        if (!this.telegram) throw new AppError("Telegram delivery is disabled");
+        await this.telegram.process(job, job.payload, () => this.queue.complete(job));
+      } else {
+        await this.notifications.process(job);
+        await this.queue.complete(job);
+      }
       logger.info(
         {
           queueJobId: job.id,
@@ -61,6 +69,10 @@ export class QueueWorker {
         "queue job completed"
       );
     } catch (error) {
+      if (error instanceof TelegramDeferred) {
+        await this.queue.defer(job, error.availableAt);
+        return;
+      }
       const retryable = isRetryable(error);
       const errorMessage = safeErrorMessage(error);
 
@@ -102,7 +114,7 @@ function isRetryable(error: unknown): boolean {
 }
 
 function retryAfterMs(error: unknown): number | undefined {
-  if (error instanceof DiscordApiError) {
+  if (error instanceof DiscordApiError || error instanceof TelegramApiError) {
     return error.retryAfterMs;
   }
   return undefined;

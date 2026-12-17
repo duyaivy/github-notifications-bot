@@ -39,6 +39,7 @@ export interface WorkflowRunNotification {
     branch: string | null;
     headSha: string;
     runNumber: number;
+    runAttempt?: number;
     event: string;
     actor: string;
   };
