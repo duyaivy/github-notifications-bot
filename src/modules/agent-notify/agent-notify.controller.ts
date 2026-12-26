@@ -1,6 +1,6 @@
 import type { Request, Response } from "express";
 import { HttpError } from "../../common/http-error.js";
-import { extractDefaultAgent, extractDestination } from "../auth/auth.types.js";
+import { extractDefaultAgent, extractDestination, extractPrincipal, extractRestrictedAgent } from "../auth/auth.types.js";
 import type { AgentNotifyService } from "./agent-notify.service.js";
 
 export class AgentNotifyController {
@@ -13,6 +13,8 @@ export class AgentNotifyController {
     const result = await this.service.enqueueNotification(req.body, {
       defaultAgent,
       destination: extractDestination(req.auth),
+      principalId: extractPrincipal(req.auth),
+      restrictedAgent: extractRestrictedAgent(req.auth),
       headerIdempotencyKey
     });
 
@@ -26,7 +28,7 @@ export class AgentNotifyController {
       throw new HttpError(400, "jobId must be a positive integer");
     }
 
-    const status = await this.service.getJobStatus(jobId, extractDestination(req.auth));
+    const status = await this.service.getJobStatus(jobId, extractDestination(req.auth), extractPrincipal(req.auth));
     if (!status) {
       throw new HttpError(404, "Notification job not found");
     }
@@ -35,7 +37,7 @@ export class AgentNotifyController {
   };
 
   public listThreads = async (req: Request, res: Response): Promise<void> => {
-    const result = await this.service.listAgents(extractDestination(req.auth));
+    const result = await this.service.listAgents(extractDestination(req.auth), extractRestrictedAgent(req.auth));
     res.status(200).json(result);
   };
 }

@@ -15,6 +15,7 @@ import { DiscordApiError } from "../discord/discord.errors.js";
 import { DashboardAuth } from "./dashboard-auth.js";
 import { dashboardLanguageCookie, dashboardText, isDashboardLanguage, type DashboardLanguage } from "./dashboard-language.js";
 import { dashboardPage, loginPage, type DashboardPageData } from "./dashboard.view.js";
+import { OAuthRepository } from "../oauth/oauth.repository.js";
 import { isOwnerPasswordHash } from "./password-hash.js";
 
 const keyInput = z.object({
@@ -36,6 +37,10 @@ export function createDashboardRoutes(
 
   const router = express.Router();
   const auth = new DashboardAuth(db, origin, env.DASHBOARD_OWNER_PASSWORD_HASH);
+  const mcpUrl = new URL("/mcp", origin.origin).href;
+  const oauth = new OAuthRepository(db, mcpUrl);
+  const issuedKeys = new Map<string, { sessionId: string; token: string }>();
+  const flashTtlMs = 60_000;
 
   router.use((req, res, next) => {
     const nonce = randomBytes(18).toString("base64");
@@ -66,6 +71,28 @@ export function createDashboardRoutes(
     else res.send(loginPage(nonceFor(res), languageFor(res), auth.loginCsrf(req, res)));
   }));
 
+  router.get(["/keys", "/keys/:id/thread", "/legacy-keys/:id/thread", "/keys/:id/revoke", "/oauth/:id/revoke"], (_req, res) => {
+    res.redirect(303, "/dashboard");
+  });
+
+  router.get("/issued/:id", asyncHandler(async (req, res) => {
+    const session = await auth.session(req);
+    const id = routeId(req);
+    const flash = issuedKeys.get(id);
+    if (!session || !flash || flash.sessionId !== session.idHash) {
+      res.redirect(303, "/dashboard");
+      return;
+    }
+    issuedKeys.delete(id);
+    res.send(dashboardPage(nonceFor(res), languageFor(res), session.csrf, { issuedKey: flash.token, keys: [], legacyKeys: [], mcpUrl }));
+  }));
+
+  router.post("/oauth/:id/revoke", asyncHandler(async (req, res) => {
+    await auth.requireWriteSession(req);
+    await oauth.revokeConnection(routeId(req));
+    res.redirect(303, "/dashboard");
+  }));
+
   router.post("/login", asyncHandler(async (req, res) => {
     const input = z.object({ password: z.string().max(1024), csrf: z.string() }).safeParse(req.body);
     if (!input.success) throw new HttpError(400, "Enter your owner password and try again.");
@@ -80,7 +107,9 @@ export function createDashboardRoutes(
   }));
 
   router.post("/logout", asyncHandler(async (req, res) => {
-    await auth.logout(res, await auth.requireWriteSession(req));
+    const session = await auth.requireWriteSession(req);
+    for (const [id, flash] of issuedKeys) if (flash.sessionId === session.idHash) issuedKeys.delete(id);
+    await auth.logout(res, session);
     res.redirect(303, "/dashboard");
   }));
 
@@ -97,9 +126,13 @@ export function createDashboardRoutes(
       await renderDashboard(res, session.csrf, { legacyConfirmation: { id: match.tokenId, threadName } });
       return;
     }
+    if (issuedKeys.size >= 100) throw new HttpError(503, "Too many pending key receipts. Try again shortly.");
     const issuedKey = await keys.issue(mode, threadName, supplied);
-    // The issuance response is the only place that returns the full key.
-    res.status(201).send(dashboardPage(nonceFor(res), languageFor(res), session.csrf, { issuedKey, keys: [], legacyKeys: [] }));
+    // PRG: opaque one-time receipt, scoped to authenticated session. Never persist plaintext.
+    const receipt = randomBytes(24).toString("hex");
+    issuedKeys.set(receipt, { sessionId: session.idHash, token: issuedKey });
+    setTimeout(() => issuedKeys.delete(receipt), flashTtlMs).unref();
+    res.redirect(303, `/dashboard/issued/${receipt}`);
   }));
 
   router.post("/keys/:id/revoke", asyncHandler(async (req, res) => {
@@ -147,8 +180,8 @@ export function createDashboardRoutes(
   return router;
 
   async function renderDashboard(res: Response, csrf: string, extra: Partial<DashboardPageData> = {}): Promise<void> {
-    const [registered, bindings, guildId] = await Promise.all([
-      keys.list(), threads.listAll(), env.DISCORD_GUILD_ID ?? threads.getSetting("discord_guild_id")
+    const [registered, bindings, guildId, oauthConnections] = await Promise.all([
+      keys.list(), threads.listAll(), env.DISCORD_GUILD_ID ?? threads.getSetting("discord_guild_id"), oauth.listConnections()
     ]);
     const boundByKey = new Map(bindings.map((thread) => [thread.agentKey, thread]));
     const assigned = new Set(registered.flatMap((key) => key.legacyId ? [key.legacyId] : []));
@@ -166,7 +199,10 @@ export function createDashboardRoutes(
       id: entry.tokenId, agent: entry.defaultAgent,
       threadUrl: discordLink(guildId, entry.defaultAgent ? boundByKey.get(entry.defaultAgent) : undefined)
     }));
-    res.send(dashboardPage(nonceFor(res), languageFor(res), csrf, { keys: registeredRows, legacyKeys: environmentRows, ...extra }));
+    res.send(dashboardPage(nonceFor(res), languageFor(res), csrf, { keys: registeredRows, legacyKeys: environmentRows, mcpUrl, oauthConnections: oauthConnections.map(connection => ({
+      ...connection, name: connection.keyId ? registered.find(key => key.id === connection.keyId)?.destination.threadName ?? "Unknown key" : "ChatGPT (default)",
+      keyRevoked: Boolean(connection.keyId && registered.find(key => key.id === connection.keyId)?.revokedAt)
+    })), ...extra }));
   }
 }
 

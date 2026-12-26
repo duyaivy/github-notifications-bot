@@ -22,6 +22,8 @@ interface LegacyKeyRow {
 export interface DashboardPageData {
   keys: KeyRow[];
   legacyKeys: LegacyKeyRow[];
+  mcpUrl?: string;
+  oauthConnections?: { id: string; keyId: string | null; name: string; expiresAt: number; revokedAt: string | null; keyRevoked: boolean }[];
   issuedKey?: string;
   error?: string;
   legacyConfirmation?: { id: string; threadName: string };
@@ -66,6 +68,8 @@ export function dashboardPage(nonce: string, language: DashboardLanguage, csrf: 
       <div class="secret"><input aria-label="${t("New API key")}" id="issued-key" type="text" value="${escapeHtml(issuedKey)}" readonly spellcheck="false" autocomplete="off">
         <button class="primary" data-copy data-copied="${t("Copied to clipboard.")}" data-selected="${t("Key selected. Use your device’s copy command.")}">${t("Copy key")}</button></div>
       <p class="copy-status" role="status" data-copy-status></p>
+      ${data.mcpUrl ? `<div class="secret"><input id="mcp-url" aria-label="${t("MCP URL:")}" value="${escapeHtml(data.mcpUrl)}" readonly><button type="button" data-copy-url>${t("Copy MCP URL")}</button></div>` : ""}
+      <p class="hint">${t("For ChatGPT, approve access using the OAuth owner secret and optionally an active Dashboard API key. OAuth tokens are only for MCP.")}</p>
       <a href="/dashboard">${t("Back to API keys")}</a>
     </section>` : confirmation ? `<section class="panel result">
       <h1>${t("Assign an environment key")}</h1>
@@ -83,6 +87,16 @@ export function dashboardPage(nonce: string, language: DashboardLanguage, csrf: 
           ${managed ? `<ul class="rows">${managed}</ul>` : `<p class="empty">${t("No dashboard keys yet.")}</p>`}
         </section>
         ${legacy ? `<section class="panel" aria-labelledby="env-title"><h2 id="env-title">${t("Environment keys")}</h2><ul class="rows">${legacy}</ul></section>` : ""}
+        <section class="panel" aria-labelledby="oauth-title">
+          <h2 id="oauth-title">${t("OAuth connections")}</h2>
+          <p class="hint">${t("For ChatGPT, approve access using the OAuth owner secret and optionally an active Dashboard API key. OAuth tokens are only for MCP.")}</p>
+          <p class="hint">${t("MCP URL:") } <code>${escapeHtml(data.mcpUrl ?? "/mcp")}</code> · ${t("Direct clients can use the API key as a Bearer token.")}</p>
+          ${data.oauthConnections?.length ? `<ul class="rows">${data.oauthConnections.map(connection => `<li class="row">
+            <div class="row-name"><strong>${escapeHtml(connection.name)}</strong><span>${escapeHtml(connection.id.slice(0, 8))} · ${t("Expires")} ${escapeHtml(new Date(connection.expiresAt * 1000).toISOString().slice(0, 10))}</span></div>
+            <div class="row-actions"><span class="status">${t(connection.revokedAt || connection.keyRevoked ? "Revoked" : connection.expiresAt <= Date.now() / 1000 ? "Expired" : "Active")}</span>
+              ${connection.revokedAt ? "" : `<form method="post" action="/dashboard/oauth/${encodeURIComponent(connection.id)}/revoke">${csrfInput(csrf)}<button class="danger">${t("Revoke OAuth connection")}</button></form>`}
+            </div></li>`).join("")}</ul>` : `<p class="empty">${t("No OAuth connections yet.")}</p>`}
+        </section>
       </div>
       <section class="panel" aria-labelledby="issue-title">
         <h2 id="issue-title">${t("Create an API key")}</h2>
@@ -183,6 +197,13 @@ const script = `
     mode.addEventListener('change', update);
     update();
   }
+  const copyUrl = document.querySelector('[data-copy-url]');
+  if (copyUrl) copyUrl.addEventListener('click', async () => {
+    const input = document.querySelector('#mcp-url');
+    if (!input) return;
+    try { await navigator.clipboard.writeText(input.value); copyUrl.textContent = 'Copied'; }
+    catch { input.select(); }
+  });
   const copy = document.querySelector('[data-copy]');
   if (copy) {
     const field = document.querySelector('#issued-key');

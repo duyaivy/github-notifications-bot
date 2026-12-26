@@ -41,6 +41,6 @@ function managedAuth(key: ManagedKey): AuthInfo {
     clientId: `managed:${key.id}`,
     scopes: ["notify:write", "notify:read"],
     expiresAt: Math.floor(Date.now() / 1000) + 3600,
-    extra: { tokenId: key.id, destination: key.destination }
+    extra: { tokenId: key.id, destination: key.destination, principalId: `managed:${key.destination.id}`, authType: "api_key" }
   };
 }

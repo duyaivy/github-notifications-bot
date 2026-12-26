@@ -41,6 +41,14 @@ export class AgentNotifyRepository {
     });
   }
 
+  public async hasDelivery(executor: DatabaseExecutor, agentKey: string, idempotencyKey: string): Promise<boolean> {
+    const result = await executor.execute({
+      sql: "SELECT 1 FROM agent_deliveries WHERE agent_key = ? AND idempotency_key = ? LIMIT 1",
+      args: [agentKey, idempotencyKey]
+    });
+    return result.rows.length > 0;
+  }
+
   public async findDeliveryJobId(
     executor: DatabaseExecutor,
     agentKey: string,
@@ -64,16 +72,17 @@ export class AgentNotifyRepository {
     return Number(row.job_id);
   }
 
-  public async getAgentJobStatus(jobId: number, destination?: AgentDestination): Promise<AgentJobStatusResult | null> {
+  public async getAgentJobStatus(jobId: number, destination?: AgentDestination, principalId?: string): Promise<AgentJobStatusResult | null> {
     const result = await this.db.execute({
       sql: `
         SELECT id, payload_json, status, attempts, max_attempts, last_error, created_at, updated_at, completed_at
         FROM notification_jobs
         WHERE id = ? AND type = 'agent.notification'
           AND json_extract(payload_json, '$.destination.id') IS ?
+          AND (? IS NOT NULL OR json_extract(payload_json, '$.principalId') IS ?)
         LIMIT 1
       `,
-      args: [jobId, destination?.id ?? null]
+      args: [jobId, destination?.id ?? null, destination?.id ?? null, principalId ?? null]
     });
 
     const row = result.rows[0];

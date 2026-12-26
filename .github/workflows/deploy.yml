@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+  pull_request:
   workflow_dispatch:
 
 jobs:
@@ -26,12 +27,16 @@ jobs:
       - name: TypeScript typecheck
         run: npm run typecheck
 
+      - name: Run tests
+        run: npm test
+
       - name: Test build
         run: npm run build
 
   deploy:
     name: Trigger Render Deploy Hook
     needs: validate
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     steps:
       - name: Trigger Render Deploy Hook
@@ -45,11 +50,7 @@ jobs:
           fi
 
           echo "🚀 Calling Render deploy hook..."
-          response=$(curl -s -S -w "\nHTTP_STATUS:%{http_code}" -X POST "$RENDER_DEPLOY_HOOK_URL")
-          http_code=$(echo "$response" | grep "HTTP_STATUS:" | cut -d':' -f2)
-          body=$(echo "$response" | sed '/HTTP_STATUS:/d')
-
-          echo "Render response: $body"
+          http_code=$(curl -s -S -o /dev/null -w "%{http_code}" -X POST "$RENDER_DEPLOY_HOOK_URL")
 
           if [ "$http_code" -ge 200 ] && [ "$http_code" -lt 300 ]; then
             echo "✅ Render deploy hook triggered successfully (HTTP $http_code)!"

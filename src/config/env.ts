@@ -35,7 +35,7 @@ const envSchema = z.object({
   TELEGRAM_ADMIN_USER_ID: optionalNonEmptyString,
   DASHBOARD_OWNER_PASSWORD_HASH: optionalNonEmptyString,
   DASHBOARD_KEY_PEPPER: optionalNonEmptyString,
-  OAUTH_OWNER_SECRET: optionalNonEmptyString,
+  OAUTH_OWNER_SECRET: z.preprocess(value => typeof value === "string" ? value.trim() : value, optionalNonEmptyString),
   AGENT_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(60),
   AGENT_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60000),
   WORKER_POLL_INTERVAL_MS: z.coerce.number().int().positive().default(2000),

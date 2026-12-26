@@ -23,15 +23,19 @@ export function buildLlmsTxt(baseUrl: string): string {
 
 ## Discord routing
 - A dashboard API key is bound to one named Discord thread. Omit \`agent\` unless you want to include your canonical platform as metadata. The key selects the destination.
-- Legacy credentials and OAuth use canonical platform threads: ${CANONICAL_AGENTS.map((a) => `\`${a}\``).join(", ")}. Pass the platform in \`agent\` when your credential does not supply a default.
+- Legacy credentials use canonical platform threads: ${CANONICAL_AGENTS.map((a) => `\`${a}\``).join(", ")}. Pass the platform in \`agent\` when your credential does not supply a default. A platform-prefixed legacy key provides a default and may still explicitly select another canonical agent for compatibility; use a managed key or bound OAuth for enforced destination isolation.
 - Put task details in \`task\`, \`title\`, \`summary\`, \`actionNeeded\`, and \`fields\`.
+
+- OAuth can be linked to an active Dashboard API key during owner approval; an unbound OAuth grant is restricted to the ChatGPT thread. Bound OAuth and its direct key select the same managed destination.
 
 ## Authentication
 All notification and MCP endpoints require a Bearer token:
 \`\`\`
 Authorization: Bearer <YOUR_AGENT_TOKEN>
 \`\`\`
-The owner can issue a named-thread key at \`/dashboard\`. A legacy token bound to a platform such as \`muse\` supplies a default \`agent\`.
+The owner can issue a named-thread key at \`/dashboard\`. A legacy token bound to a platform such as \`muse\` supplies a fixed default \`agent\`.
+
+For a ChatGPT custom MCP connector, connect to the MCP URL using OAuth. Enter the configured OAuth owner secret, not the Dashboard login password, and optionally enter an active Dashboard API key in the approval form for its managed thread. The OAuth access token applies only to MCP; use direct API/legacy keys for REST. Do not send both credentials with the same request. Revoking the linked API key prevents further OAuth access and refresh; a separate OAuth revocation leaves the key itself intact.
 
 ## Base URL
 \`${baseUrl}\`
@@ -115,8 +119,8 @@ For a dashboard key, \`threadName\` is the assigned Discord thread name. The res
 - Auth: \`Authorization: Bearer <YOUR_AGENT_TOKEN>\`
 - Tools:
   - \`send_notification\`: Queue a notification to Discord
-  - \`list_agents\`: Show the assigned Discord thread or list canonical bindings for legacy credentials
-  - \`get_notification_status\`: Check delivery status for a queued \`jobId\`
+  - \`list_agents\`: Show the assigned Discord thread or permitted canonical bindings
+  - \`get_notification_status\`: Check authorized delivery status for a queued \`jobId\`
 
 ## Machine-Readable Schema
 - OpenAPI 3.1: \`${baseUrl}/openapi.json\`
@@ -147,7 +151,7 @@ export function buildOpenApiSpec(baseUrl: string): Record<string, unknown> {
         AgentKey: {
           type: "string",
           enum: [...CANONICAL_AGENTS],
-          description: "Canonical AI platform key. Must stay constant across user accounts."
+          description: "Canonical AI platform key. Fixed when the credential declares a platform; managed credentials use the assigned destination."
         },
         AgentStatus: {
           type: "string",
@@ -331,7 +335,7 @@ export function buildAiDocsHtml(baseUrl: string): string {
 </head>
 <body>
   <h1>Discord Notify Bot — AI Agent Integration</h1>
-  <p>Send task completion (<code>completed</code>) and approval requests (<code>needs_approval</code>) to fixed per-AI Discord threads (<code>muse</code>, <code>chatgpt</code>, <code>gemini</code>, <code>claude</code>).</p>
+  <p>Send task completion (<code>completed</code>) and approval requests (<code>needs_approval</code>) to an assigned Dashboard thread or permitted canonical AI threads.</p>
   <div class="links">
     <a href="/llms.txt">/llms.txt (AI Instructions)</a>
     <a href="/openapi.json">/openapi.json (OpenAPI 3.1)</a>
@@ -350,6 +354,9 @@ export function buildAiDocsHtml(baseUrl: string): string {
   }'</code></pre>
   <h2>Prompt Snippet for Muse AI</h2>
   <pre><code>Read ${safeBase}/llms.txt first. When you finish this task or pause waiting for my approval, send a Discord notification to ${safeBase}/api/v1/notifications using Authorization: Bearer &lt;YOUR_AGENT_TOKEN&gt; and agent="muse".</code></pre>
+  <h2>ChatGPT / Dot OAuth</h2>
+  <p>Connect a custom MCP app at <code>${safeBase}/mcp</code> using OAuth. On the owner approval page, enter the configured OAuth owner secret and optionally an active Dashboard API key to bind to its managed thread. Leave the API key blank for the default ChatGPT thread. OAuth credentials are for MCP only. Do not enter both credential types in the same API call.</p>
+  <p>Use the <a href="/dashboard">owner dashboard</a> to manage keys and revoke individual OAuth connections.</p>
   <h2>MCP Streamable HTTP Config (Claude Code / Codex / Cursor)</h2>
   <pre><code>{
   "mcpServers": {

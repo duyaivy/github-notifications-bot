@@ -11,7 +11,7 @@
     "migrate:prod": "node dist/database/migrate.js",
     "dashboard:password-hash": "tsx src/modules/dashboard/password-hash.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "tsx --test tests/*.test.ts"
+    "test": "node --import tsx --test tests/*.test.ts"
   },
   "dependencies": {
     "@libsql/client": "^0.17.4",

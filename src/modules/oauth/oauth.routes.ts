@@ -4,6 +4,7 @@ import { z } from "zod";
 import { asyncHandler } from "../../common/async-handler.js";
 import { logger } from "../../common/logger.js";
 import { createRateLimitMiddleware } from "../auth/rate-limit.middleware.js";
+import type { ManagedKeyRepository } from "../auth/managed-key.repository.js";
 import { hash, OAuthRepository, oauthScope } from "./oauth.repository.js";
 import { ownerFormStyles } from "./owner-form.styles.js";
 
@@ -55,7 +56,7 @@ const tokenRequest = z.discriminatedUnion("grant_type", [
   })
 ]);
 
-export function createOAuthRoutes(repository: OAuthRepository, issuer: string, resource: string, ownerSecret: string) {
+export function createOAuthRoutes(repository: OAuthRepository, issuer: string, resource: string, ownerSecret: string, managedKeys: ManagedKeyRepository) {
   const router = express.Router();
   const ownerHash = Buffer.from(hash(ownerSecret.trim()));
   const scopes = [oauthScope];
@@ -154,7 +155,8 @@ export function createOAuthRoutes(repository: OAuthRepository, issuer: string, r
     }, "OAuth owner approval");
     const denyApproval = (reason: ApprovalDenial) => {
       logApproval(reason);
-      res.status(403).type("text").send("Approval denied. Return to ChatGPT to try again.");
+      res.status(403).set({ "Content-Security-Policy": ownerFormCsp, "Referrer-Policy": "strict-origin" })
+        .type("html").send(ownerForm({ ...client.data, ...request.data }, "Approval denied. Verify OAUTH_OWNER_SECRET (not dashboard password or API key) and try again."));
     };
     if (origin && origin !== issuer) {
       return denyApproval("origin_mismatch");
@@ -167,7 +169,25 @@ export function createOAuthRoutes(repository: OAuthRepository, issuer: string, r
       return denyApproval("secret_mismatch");
     }
 
-    const code = await repository.issueCode(client.data.client_id, client.data.redirect_uri, request.data.code_challenge);
+    // Only the authenticated owner can supply a key to bind. Never echo or persist it.
+    const rawKey: unknown = req.body?.dashboard_api_key;
+    if (rawKey !== undefined && typeof rawKey !== "string") {
+      res.status(400).json({ error: "invalid_request" });
+      return;
+    }
+    const suppliedKey = typeof rawKey === "string" ? rawKey.trim() : "";
+    const key = suppliedKey ? await managedKeys.findActive(suppliedKey) : null;
+    if (suppliedKey && !key) {
+      res.status(403).set({ "Content-Security-Policy": ownerFormCsp, "Referrer-Policy": "strict-origin" })
+        .type("html").send(ownerForm({ ...client.data, ...request.data }, "The Dashboard API key is invalid, inactive or revoked. Try again."));
+      return;
+    }
+    const code = await repository.issueCode(client.data.client_id, client.data.redirect_uri, request.data.code_challenge, key?.id, managedKeys.bindingTag);
+    if (!code) {
+      res.status(403).set({ "Content-Security-Policy": ownerFormCsp, "Referrer-Policy": "strict-origin" })
+        .type("html").send(ownerForm({ ...client.data, ...request.data }, "The selected key is no longer active. Try again."));
+      return;
+    }
     callback.searchParams.set("code", code);
     logApproval("approved");
     res.redirect(303, callback.href);
@@ -201,7 +221,7 @@ export function createOAuthRoutes(repository: OAuthRepository, issuer: string, r
     }
     const tokens = await repository.exchange(request.client_id, request.grant_type === "authorization_code"
       ? { code: request.code, redirectUri: request.redirect_uri, verifier: request.code_verifier }
-      : { refreshToken: request.refresh_token });
+      : { refreshToken: request.refresh_token }, managedKeys.bindingTag);
     if (!tokens) {
       logger.warn({ reason: "invalid_grant", field: "grant", grant_type }, "OAuth token request rejected");
       res.status(400).json({ error: "invalid_grant" });
@@ -241,7 +261,7 @@ function matchesResource(requested: string | undefined, resource: string) {
   return requested === undefined || requested === resource;
 }
 
-function ownerForm(fields: Record<string, string | undefined>): string {
+function ownerForm(fields: Record<string, string | undefined>, error?: string): string {
   const hidden = Object.entries(fields).filter(([, value]) => value !== undefined)
     .map(([name, value]) => `<input type="hidden" name="${name}" value="${escapeAttribute(value ?? "")}">`).join("");
   return `<!doctype html>
@@ -269,8 +289,13 @@ function ownerForm(fields: Record<string, string | undefined>): string {
   </section>
   <form action="${authorizationPath}" method="post">
     ${hidden}
-    <label for="owner-secret">Owner secret</label>
+    ${error ? `<p role="alert">${escapeAttribute(error)}</p>` : ""}
+    <label for="owner-secret">Owner secret (OAUTH_OWNER_SECRET)</label>
     <input id="owner-secret" type="password" name="owner_secret" required autocomplete="off">
+    <p>Use the configured OAuth owner secret, not the Dashboard password.</p>
+    <label for="dashboard-api-key">Dashboard API key (optional)</label>
+    <input id="dashboard-api-key" type="password" name="dashboard_api_key" maxlength="512" autocomplete="off">
+    <p>Enter an active Dashboard API key to use its private notification destination. Leave blank to use the default ChatGPT thread.</p>
     <button type="submit">Approve access <span aria-hidden="true">→</span></button>
   </form>
 </main>

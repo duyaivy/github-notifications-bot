@@ -96,6 +96,7 @@ export class StaticBearerTokenVerifier implements AgentTokenVerifier {
       expiresAt: Math.floor(Date.now() / 1000) + 3600,
       extra: {
         tokenId: matched.tokenId,
+        principalId: `legacy:${matched.tokenId}`, authType: "legacy",
         ...(matched.defaultAgent ? { defaultAgent: matched.defaultAgent } : {})
       }
     };

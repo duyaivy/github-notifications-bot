@@ -89,6 +89,7 @@ export interface AgentNotificationField {
 }
 
 interface AgentNotificationData {
+  principalId?: string;
   type: "agent.notification";
   deliveryId: string;
   status: AgentNotificationStatus;
