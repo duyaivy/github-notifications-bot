@@ -33,6 +33,11 @@ export class ManagedKeyRepository {
     return this.pepper !== undefined;
   }
 
+  /** Non-secret binding version; changing the configured digest pepper invalidates linked OAuth grants. */
+  public get bindingTag(): string | null {
+    return this.pepper ? createHmac("sha256", this.pepper).update("notify-bot:oauth-binding:v1").digest("hex") : null;
+  }
+
   public async hasAny(): Promise<boolean> {
     const result = await this.db.execute("SELECT 1 FROM managed_agent_keys LIMIT 1");
     return result.rows.length > 0;

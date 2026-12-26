@@ -7,7 +7,7 @@ import {
   CANONICAL_AGENTS
 } from "../agent-notify/agent-notify.types.js";
 import type { AgentNotifyService } from "../agent-notify/agent-notify.service.js";
-import { extractDefaultAgent, extractDestination } from "../auth/auth.types.js";
+import { extractDefaultAgent, extractDestination, extractPrincipal, extractRestrictedAgent } from "../auth/auth.types.js";
 
 export function createNotifyMcpServer(agentNotify: AgentNotifyService): McpServer {
   const server = new McpServer({
@@ -56,7 +56,9 @@ export function createNotifyMcpServer(agentNotify: AgentNotifyService): McpServe
       try {
         const result = await agentNotify.enqueueNotification(args, {
           defaultAgent: extractDefaultAgent(extra.authInfo),
-          destination: extractDestination(extra.authInfo)
+          destination: extractDestination(extra.authInfo),
+          principalId: extractPrincipal(extra.authInfo),
+          restrictedAgent: extractRestrictedAgent(extra.authInfo)
         });
         return {
           content: [{ type: "text", text: JSON.stringify(result) }]
@@ -84,7 +86,7 @@ export function createNotifyMcpServer(agentNotify: AgentNotifyService): McpServe
       }
     },
     async (_args, extra) => {
-      const result = await agentNotify.listAgents(extractDestination(extra.authInfo));
+      const result = await agentNotify.listAgents(extractDestination(extra.authInfo), extractRestrictedAgent(extra.authInfo));
       return {
         content: [{ type: "text", text: JSON.stringify(result) }]
       };
@@ -107,7 +109,7 @@ export function createNotifyMcpServer(agentNotify: AgentNotifyService): McpServe
       }
     },
     async ({ jobId }, extra) => {
-      const status = await agentNotify.getJobStatus(jobId, extractDestination(extra.authInfo));
+      const status = await agentNotify.getJobStatus(jobId, extractDestination(extra.authInfo), extractPrincipal(extra.authInfo));
       if (!status) {
         return {
           isError: true,

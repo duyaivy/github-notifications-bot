@@ -5,12 +5,14 @@ import type { AgentTokenVerifier } from "./auth.types.js";
 export interface AgentAuthMiddlewareOptions {
   verifier: AgentTokenVerifier;
   requiredScopes?: string[];
+  scopeAlternatives?: string[][];
   resourceMetadataUrl?: string;
 }
 
 export function createAgentAuthMiddleware({
   verifier,
   requiredScopes = [],
+  scopeAlternatives = [],
   resourceMetadataUrl
 }: AgentAuthMiddlewareOptions): RequestHandler {
   return async (req, res, next) => {
@@ -40,6 +42,10 @@ export function createAgentAuthMiddleware({
         if (!hasAllScopes) {
           throw new InsufficientScopeError("Insufficient scope");
         }
+      }
+
+      if (scopeAlternatives.length && !scopeAlternatives.some(scopes => scopes.every(scope => authInfo.scopes.includes(scope)))) {
+        throw new InsufficientScopeError("Insufficient scope");
       }
 
       req.auth = authInfo;

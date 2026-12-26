@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { randomBytes, scryptSync } from "node:crypto";
+import { createHash, randomBytes, scryptSync } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import type { Server } from "node:http";
@@ -35,6 +35,8 @@ Object.assign(process.env, {
 });
 
 const { createApp } = await import("../src/app.js");
+const { OAuthRepository } = await import("../src/modules/oauth/oauth.repository.js");
+const { ManagedKeyRepository } = await import("../src/modules/auth/managed-key.repository.js");
 const { runMigrations } = await import("../src/database/migrate.js");
 const { createDatabaseConnection } = await import("../src/database/connection.js");
 const { AgentThreadRepository } = await import("../src/modules/agent-thread/agent-thread.repository.js");
@@ -96,6 +98,8 @@ before(async () => {
     type: "agent.notification", agent: "claude", deliveryId: "old-queue-entry", status: "info",
     title: "Queued on migration 005", occurredAt: new Date().toISOString()
   });
+  await db.execute({ sql: "INSERT INTO agent_deliveries (agent_key, idempotency_key, job_id, created_at) VALUES (?, ?, ?, ?)",
+    args: ["claude", "old-queue-entry", oldJobId, new Date().toISOString()] });
   await runMigrations();
   ({ server, baseUrl } = await startApp());
 });
@@ -188,8 +192,17 @@ test("migration 006 preserves a queue job and its existing thread from schema 00
   assert(sent.includes("100000000000000005"));
   assert(!created.some((thread) => thread.name === "claude"));
   const response = await fetch(`${baseUrl}/api/v1/notifications/${oldJobId}`, { headers: bearer(legacyToken) });
-  assert.equal(response.status, 200);
-  assert.equal((await response.json()).status, "completed");
+  assert.equal(response.status, 404); // ownerless historical canonical status fails closed
+  const { rows } = await db.execute({ sql: "SELECT status FROM notification_jobs WHERE id = ?", args: [oldJobId] });
+  assert.equal(rows[0]?.status, "completed");
+  const retry = await fetch(`${baseUrl}/api/v1/notifications`, {
+    method: "POST", headers: { ...bearer(legacyToken), "content-type": "application/json" },
+    body: JSON.stringify({ agent: "claude", title: "Historical retry", idempotencyKey: "old-queue-entry" })
+  });
+  assert.equal(retry.status, 409);
+  assert(!JSON.stringify(await retry.json()).includes(`"jobId":${oldJobId}`));
+  const count = await db.execute({ sql: "SELECT COUNT(*) AS n FROM notification_jobs WHERE json_extract(payload_json, '$.deliveryId') = ?", args: ["old-queue-entry"] });
+  assert.equal(Number(count.rows[0]?.n), 1);
 });
 
 test("dashboard session enforces origin, CSRF, expiration and server-side logout", async () => {
@@ -273,7 +286,7 @@ test("all key modes work, Discord threads are scoped, and a retry reconciles a l
   const attempts = await Promise.all(["a", "b"].map((suffix) => form("/keys", {
     csrf: session.csrf, mode: "manual", threadName: "Concurrent assignment", token: `example-concurrent-key-${suffix}-long-enough-to-register`
   }, session.cookie)));
-  assert.deepEqual(attempts.map((response) => response.status).sort(), [201, 409]);
+  assert.deepEqual(attempts.map((response) => response.status).sort(), [303, 409]);
 });
 
 test("an unbound environment key can get a named thread before any new message", async () => {
@@ -320,6 +333,105 @@ test("an unbound environment key can get a named thread before any new message",
   }
 });
 
+test("OAuth binds active Dashboard keys, isolates routing, and independently revokes grants", async () => {
+  const session = await signIn(undefined, "192.0.2.99");
+  const keyA = await issue(session, "generate", "OAuth A");
+  const keyB = await issue(session, "generate", "OAuth B");
+  const keyIdA = await keyId("OAuth A");
+  const redirectUri = "https://chatgpt.com/connector_platform_oauth_redirect";
+  const verifier = "a".repeat(43);
+  const tokenForm = (fields: Record<string, string>) => fetch(baseUrl + "/oauth/token", {
+    method: "POST", body: new URLSearchParams(fields)
+  });
+  async function connect(key: string, ownerSecret = process.env.OAUTH_OWNER_SECRET!) {
+    const registration = await fetch(baseUrl + "/oauth/register", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ redirect_uris: [redirectUri] })
+    });
+    assert.equal(registration.status, 201);
+    const { client_id } = await registration.json();
+    const authorization = { client_id, redirect_uri: redirectUri, response_type: "code", code_challenge_method: "S256",
+      code_challenge: createHash("sha256").update(verifier).digest("base64url") };
+    const approval = await fetch(baseUrl + "/oauth/authorize", {
+      method: "POST", headers: { origin }, redirect: "manual",
+      body: new URLSearchParams({ ...authorization, owner_secret: ownerSecret, dashboard_api_key: key })
+    });
+    if (approval.status !== 303) {
+      const html = await approval.text();
+      assert(!html.includes(key) || key === "");
+      return { status: approval.status };
+    }
+    const code = new URL(approval.headers.get("location")!).searchParams.get("code")!;
+    const response = await tokenForm({ grant_type: "authorization_code", client_id, code, redirect_uri: redirectUri, code_verifier: verifier });
+    assert.equal(response.status, 200);
+    const tokens = await response.json();
+    return { status: approval.status, client_id, ...tokens };
+  }
+  assert.equal((await connect(keyA, "wrong owner secret")).status, 403);
+  assert.equal((await connect("invalid-dashboard-key")).status, 403);
+  const a = await connect(keyA), b = await connect(keyB), unbound = await connect("");
+  assert.equal(a.status, 303);
+  assert.equal(b.status, 303);
+  const oauthRepository = new OAuthRepository(db, origin + "/mcp");
+  const rotatedPepper = new ManagedKeyRepository(db, randomBytes(32).toString("hex"));
+  assert.equal(await oauthRepository.findAccessToken(a.access_token, rotatedPepper.bindingTag), undefined);
+  assert.equal(await oauthRepository.exchange(a.client_id, { refreshToken: a.refresh_token }, rotatedPepper.bindingTag), null);
+  assert.equal(await oauthRepository.findAccessToken(a.access_token, null), undefined);
+  assert.equal(await oauthRepository.exchange(a.client_id, { refreshToken: a.refresh_token }, null), null);
+
+  const directA = await send(keyA, { title: "direct A", idempotencyKey: "oauth-binding-dedup" });
+  const oauthA = await mcp(a.access_token, "send_notification", { title: "bound A", idempotencyKey: "oauth-binding-dedup" });
+  assert.equal(oauthA.threadName, "OAuth A");
+  assert.equal(oauthA.jobId, directA.jobId);
+  const oauthB = await mcp(b.access_token, "send_notification", { title: "bound B", agent: "muse" });
+  assert.equal(oauthB.threadName, "OAuth B");
+  const list = await mcp(a.access_token, "list_agents", {});
+  assert.deepEqual(list.agents.map((x: { threadName: string }) => x.threadName), ["OAuth A"]);
+  async function callRaw(token: string, name: string, args: object) {
+    return fetch(baseUrl + "/mcp", { method: "POST", headers: {
+      ...bearer(token), "content-type": "application/json", accept: "application/json, text/event-stream"
+    }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) });
+  }
+  const cross = await (await callRaw(a.access_token, "get_notification_status", { jobId: oauthB.jobId })).json();
+  assert.equal(cross.result.isError, true);
+  const override = await (await callRaw(unbound.access_token, "send_notification", { title: "override", agent: "muse" })).json();
+  assert.equal(override.result.isError, true);
+  const own = await mcp(unbound.access_token, "send_notification", { title: "canonical" });
+  const canonicalOther = await send("other-shared-legacy-test-key", { title: "different principal", agent: "chatgpt" });
+  const canonicalCross = await (await callRaw(unbound.access_token, "get_notification_status", { jobId: canonicalOther.jobId })).json();
+  assert.equal(canonicalCross.result.isError, true);
+  assert.equal((await mcp(unbound.access_token, "get_notification_status", { jobId: own.jobId })).jobId, own.jobId);
+  const grants = (await db.execute("SELECT * FROM oauth_grants")).rows;
+  assert(!JSON.stringify(grants).includes(keyA));
+  assert(!JSON.stringify(grants).includes(a.access_token));
+  assert(!JSON.stringify(grants).includes(a.refresh_token));
+  const originalDestination = (await db.execute({ sql: "SELECT destination_id FROM managed_agent_keys WHERE id = ?", args: [keyIdA] })).rows[0]!.destination_id;
+  const replacementDestination = randomBytes(16).toString("hex");
+  await db.execute({ sql: "INSERT INTO managed_destinations (id, name, name_key) VALUES (?, ?, ?)", args: [replacementDestination, "OAuth A moved", "oauth a moved"] });
+  await db.execute({ sql: "UPDATE managed_agent_keys SET destination_id = ? WHERE id = ?", args: [replacementDestination, keyIdA] });
+  assert.equal((await mcp(a.access_token, "send_notification", { title: "after destination change" })).threadName, "OAuth A moved");
+  assert.equal((await send(keyA, { title: "direct follows new destination" })).threadName, "OAuth A moved");
+  await db.execute({ sql: "UPDATE managed_agent_keys SET destination_id = ? WHERE id = ?", args: [originalDestination!, keyIdA] });
+  const grantB = grants.find(row => row.client_id === b.client_id)!;
+  assert.equal((await form(`/oauth/${grantB.id}/revoke`, { csrf: session.csrf }, session.cookie)).status, 303);
+  assert.equal((await callRaw(b.access_token, "list_agents", {})).status, 401);
+  assert.equal((await tokenForm({ grant_type: "refresh_token", client_id: b.client_id, refresh_token: b.refresh_token })).status, 400);
+  // OAuth revoke must not revoke the direct API key.
+  assert.equal((await send(keyB, { title: "direct still active" })).threadName, "OAuth B");
+  assert.equal((await form(`/keys/${keyIdA}/revoke`, { csrf: session.csrf }, session.cookie)).status, 303);
+  assert.equal((await callRaw(a.access_token, "list_agents", {})).status, 401);
+  assert.equal((await tokenForm({ grant_type: "refresh_token", client_id: a.client_id, refresh_token: a.refresh_token })).status, 400);
+  assert.equal((await fetch(baseUrl + "/api/v1/threads", { headers: bearer(keyA) })).status, 401);
+  assert.equal((await connect(keyA)).status, 403);
+  assert.equal((await issue(session, "generate", "OAuth A")).startsWith("nb_"), true);
+  assert.equal((await callRaw(a.access_token, "list_agents", {})).status, 401);
+  for (const path of ["/keys", `/keys/${keyIdA}/thread`]) {
+    const response = await fetch(baseUrl + "/dashboard" + path, { headers: { cookie: session.cookie }, redirect: "manual" });
+    assert.equal(response.status, 303);
+    assert.equal(response.headers.get("location"), "/dashboard");
+  }
+});
+
 test("excess owner password attempts are throttled before another verification", async () => {
   const login = await loginForm();
   for (let attempt = 0; attempt < 5; attempt++) {
@@ -330,9 +442,9 @@ test("excess owner password attempts are throttled before another verification",
   assert(limited.headers.has("retry-after"));
 });
 
-async function signIn(login?: { csrf: string; cookie: string }) {
+async function signIn(login?: { csrf: string; cookie: string }, ip = "192.0.2.30") {
   const input = login ?? await loginForm();
-  const response = await form("/login", { password, csrf: input.csrf }, input.cookie, origin, "192.0.2.30");
+  const response = await form("/login", { password, csrf: input.csrf }, input.cookie, origin, ip);
   assert.equal(response.status, 303);
   const session = cookieNamed(response, "__Host-notify_owner");
   assert.match(session.attributes, /HttpOnly/);
@@ -373,8 +485,15 @@ function form(route: string, fields: Record<string, string>, cookie: string, for
 
 async function issue(session: { csrf: string; cookie: string }, mode: string, threadName: string, token = ""): Promise<string> {
   const response = await form("/keys", { csrf: session.csrf, mode, threadName, token }, session.cookie);
-  const body = await response.text();
-  assert.equal(response.status, 201, body.match(/role="alert">([^<]+)/)?.[1]);
+  assert.equal(response.status, 303);
+  const location = response.headers.get("location");
+  assert(location?.startsWith("/dashboard/issued/"));
+  const receipt = await fetch(baseUrl + location, { headers: { cookie: session.cookie }, redirect: "manual" });
+  assert.equal(receipt.status, 200);
+  const body = await receipt.text();
+  const refresh = await fetch(baseUrl + location, { headers: { cookie: session.cookie }, redirect: "manual" });
+  assert.equal(refresh.status, 303);
+  assert.equal(refresh.headers.get("location"), "/dashboard");
   const key = body.match(/id="issued-key" type="text" value="([^"<>]+)"/)?.[1];
   assert(key);
   return key;

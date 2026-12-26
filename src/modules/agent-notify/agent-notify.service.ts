@@ -19,6 +19,8 @@ import {
 
 export interface EnqueueAgentNotificationOptions {
   defaultAgent?: AgentKey | undefined;
+  principalId?: string | undefined;
+  restrictedAgent?: AgentKey | undefined;
   destination?: AgentDestination | undefined;
   headerIdempotencyKey?: string | undefined;
 }
@@ -48,12 +50,15 @@ export class AgentNotifyService {
     if (rawAgent && !agent) {
       throw new HttpError(400, `Unsupported agent "${rawAgent}". Valid values: ${CANONICAL_AGENTS.join(", ")}`);
     }
+    if (!destination && options.restrictedAgent && agent !== options.restrictedAgent) {
+      throw new HttpError(403, "Agent not permitted for this OAuth connection");
+    }
     const routing = destination ? { agent, destination } : agent ? { agent } : null;
     if (!routing) {
       throw new HttpError(400, `agent is required. Valid values: ${CANONICAL_AGENTS.join(", ")}`);
     }
     const threadName = routing.destination ? routing.destination.threadName : routing.agent;
-    const routeKey = routing.destination ? managedThreadKey(routing.destination.id) : routing.agent;
+    const routeKey = routing.destination ? managedThreadKey(routing.destination.id) : options.principalId ? `${options.principalId}:${routing.agent}` : routing.agent;
 
     const status = normalizeAgentStatus(input.status);
     if (!status) {
@@ -66,6 +71,7 @@ export class AgentNotifyService {
       type: "agent.notification",
       deliveryId,
       ...routing,
+      ...(options.principalId ? { principalId: options.principalId } : {}),
       status,
       title: input.title,
       ...(input.task !== undefined ? { task: input.task } : {}),
@@ -101,11 +107,17 @@ export class AgentNotifyService {
 
     const transaction = await this.db.transaction("write");
     try {
+      // Before principal-scoped deduplication, canonical deliveries shared a route-only key.
+      // Do not re-enqueue a migration-era retry or expose the original ownerless job ID.
+      if (!routing.destination && options.principalId && routing.agent &&
+          await this.repository.hasDelivery(transaction, routing.agent, idempotencyKey)) {
+        throw new HttpError(409, "This idempotency key predates identity isolation. Verify the original delivery before sending again.");
+      }
       const inserted = await this.repository.insertDeliveryIfNew(transaction, routeKey, idempotencyKey);
       if (!inserted) {
         const existingJobId = await this.repository.findDeliveryJobId(transaction, routeKey, idempotencyKey);
         await transaction.commit();
-        const existingJob = existingJobId !== null ? await this.repository.getAgentJobStatus(existingJobId, destination) : null;
+        const existingJob = existingJobId !== null ? await this.repository.getAgentJobStatus(existingJobId, destination, options.principalId) : null;
         return {
           accepted: true,
           duplicate: true,
@@ -137,11 +149,11 @@ export class AgentNotifyService {
     }
   }
 
-  public async getJobStatus(jobId: number, destination?: AgentDestination): Promise<AgentJobStatusResult | null> {
-    return this.repository.getAgentJobStatus(jobId, destination);
+  public async getJobStatus(jobId: number, destination?: AgentDestination, principalId?: string): Promise<AgentJobStatusResult | null> {
+    return this.repository.getAgentJobStatus(jobId, destination, principalId);
   }
 
-  public async listAgents(destination?: AgentDestination): Promise<{ agents: AgentListEntry[] }> {
+  public async listAgents(destination?: AgentDestination, restrictedAgent?: AgentKey): Promise<{ agents: AgentListEntry[] }> {
     if (destination) {
       const bound = await this.agentThreads.findByAgent(managedThreadKey(destination.id));
       return { agents: [{
@@ -152,7 +164,7 @@ export class AgentNotifyService {
     const threads = await this.agentThreads.listAll();
     const byKey = new Map(threads.map((thread) => [thread.agentKey, thread]));
 
-    const agents: AgentListEntry[] = CANONICAL_AGENTS.map((agentKey) => {
+    const agents: AgentListEntry[] = CANONICAL_AGENTS.filter(agentKey => !restrictedAgent || agentKey === restrictedAgent).map((agentKey) => {
       const bound = byKey.get(agentKey);
       return {
         agent: agentKey,

@@ -63,7 +63,9 @@ export function createApp(db: DatabaseClient, options: CreateAppOptions = {}): e
   const legacy = new StaticBearerTokenVerifier(env.AGENT_API_TOKENS);
   const managedKeys = new ManagedKeyRepository(db, env.DASHBOARD_KEY_PEPPER);
   const tokenVerifier = options.tokenVerifier ?? new ManagedBearerTokenVerifier(legacy, managedKeys);
-  const agentAuth = createAgentAuthMiddleware({ verifier: tokenVerifier });
+  const agentReadAuth = createAgentAuthMiddleware({ verifier: tokenVerifier, requiredScopes: ["notify:read"] });
+  const agentWriteAuth = createAgentAuthMiddleware({ verifier: tokenVerifier, requiredScopes: ["notify:write"] });
+  const agentAuth = createAgentAuthMiddleware({ verifier: tokenVerifier, scopeAlternatives: [["notify:read", "notify:write"]] });
   const rateLimit = createRateLimitMiddleware({
     maxRequests: options.rateLimitMax ?? env.AGENT_RATE_LIMIT_MAX,
     windowMs: options.rateLimitWindowMs ?? env.AGENT_RATE_LIMIT_WINDOW_MS
@@ -87,15 +89,16 @@ export function createApp(db: DatabaseClient, options: CreateAppOptions = {}): e
     if (env.NODE_ENV !== "production" || base.protocol === "https:") {
       const resource = new URL("/mcp", base.origin);
       const repository = new OAuthRepository(db, resource.href);
-      app.use(createOAuthRoutes(repository, base.origin, resource.href, env.OAUTH_OWNER_SECRET));
-      const oauth = new OAuthAccessTokenVerifier(repository, tokenVerifier, resource);
+      app.use(createOAuthRoutes(repository, base.origin, resource.href, env.OAUTH_OWNER_SECRET, managedKeys));
+      const oauth = new OAuthAccessTokenVerifier(repository, tokenVerifier, resource, managedKeys);
       mcpAuth = createAgentAuthMiddleware({
         verifier: options.tokenVerifier ? oauth : new ManagedBearerTokenVerifier(legacy, managedKeys, (token) => oauth.findAccessToken(token)),
-        resourceMetadataUrl: base.origin + mcpMetadataPath
+        resourceMetadataUrl: base.origin + mcpMetadataPath,
+        scopeAlternatives: [["mcp"], ["notify:read", "notify:write"]]
       });
     }
   }
-  app.use("/api/v1", agentAuth, rateLimit);
+  app.use("/api/v1", (req, res, next) => (req.method === "GET" ? agentReadAuth : agentWriteAuth)(req, res, next), rateLimit);
   app.use("/mcp", mcpAuth, rateLimit);
   app.use(express.json({ limit: "1mb" }));
 

@@ -29,3 +29,12 @@ export function extractDestination(authInfo: AuthInfo | undefined): AgentDestina
   }
   return undefined;
 }
+
+export function extractPrincipal(authInfo: AuthInfo | undefined): string | undefined {
+  const id = authInfo?.extra?.principalId;
+  return typeof id === "string" ? id : undefined;
+}
+
+export function extractRestrictedAgent(authInfo: AuthInfo | undefined): AgentKey | undefined {
+  return authInfo?.extra?.restrictAgent === true ? extractDefaultAgent(authInfo) : undefined;
+}

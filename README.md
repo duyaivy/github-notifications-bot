@@ -219,6 +219,8 @@ Only `push`, `workflow_run`, and `workflow_job` are implemented for GitHub webho
 
 ## AI Agent Notifications & MCP
 
+For the owner’s complete Vietnamese deployment and connection checklist, see [Deploy & connect Notify Bot](docs/DEPLOY_CONNECT_NOTIFY_BOT.md).
+
 The backend also exposes public AI-readable docs, a Bearer-protected REST API, and a stateless MCP Streamable HTTP endpoint so AI agents (Muse AI, ChatGPT, Gemini, Claude, Codex, Cursor) can send task completion (`completed`) and approval-needed (`needs_approval`) notifications to Discord.
 
 ### Discord Channel & Thread Behavior
@@ -239,7 +241,7 @@ The backend also exposes public AI-readable docs, a Bearer-protected REST API, a
   - `GET /api/v1/threads` — Show the thread assigned to a dashboard key or list canonical bindings for legacy credentials
   - `POST /mcp` — Stateless MCP Streamable HTTP (`send_notification`, `list_agents`, `get_notification_status`)
 
-`AGENT_API_TOKENS` supports comma-separated tokens and optional platform prefixes, for example `muse:tok_abc,tok_shared`. Legacy prefixed tokens supply the default `agent` when callers omit it. Dashboard keys can omit `agent`. For those requests the API returns `agent: null` and the assigned `threadName`. When no bearer credentials have been configured, the API returns `503`. MCP OAuth can be configured independently.
+`AGENT_API_TOKENS` supports comma-separated tokens and optional platform prefixes, for example `muse:tok_abc,tok_shared`. Legacy prefixed tokens supply the default `agent` when callers omit it, preserving explicit canonical-agent selection for existing legacy clients. Use a managed key or bound OAuth for enforced destination isolation. Shared legacy tokens without a prefix require an explicit agent. Dashboard keys can omit `agent`. For those requests the API returns `agent: null` and the assigned `threadName`. When no bearer credentials have been configured, the API returns `503`. MCP OAuth can be configured independently, but its audience is the MCP endpoint rather than the REST API. During OAuth approval, enter the OAuth owner secret and optionally an active Dashboard API key to link the OAuth grant to that key's destination. Only the key ID is stored in the grant; the raw key is not persisted. Leaving the key blank preserves the canonical ChatGPT route. A bound OAuth grant checks that the key remains active for access and refresh. Dashboard owners can revoke an individual OAuth connection without revoking the underlying key.
 
 ### Owner dashboard
 
@@ -251,7 +253,7 @@ Open `<PUBLIC_BASE_URL>/dashboard` and sign in with the owner password. The dash
 | `DASHBOARD_KEY_PEPPER` | New. Set it to 64 hex characters from `openssl rand -hex 32`. Store it as a secret and keep it stable across deployments. Changing it invalidates dashboard keys. |
 | `PUBLIC_BASE_URL` | Existing. Production requires the public HTTPS origin that serves `/dashboard`. Local development accepts loopback HTTP, for example `http://127.0.0.1:3000`. |
 | `DISCORD_AGENT_CHANNEL_ID` | Existing and optional. Set it to a text channel ID if new threads should appear under a specific parent, such as `#bot-notifications`. Otherwise the bot uses its usual AI notification channel. |
-| `AGENT_API_TOKENS`, `OAUTH_OWNER_SECRET` | Existing. Keep your current values to retain the existing bearer and OAuth integrations. Each new dashboard-issued key lives in the database. |
+| `AGENT_API_TOKENS`, `OAUTH_OWNER_SECRET` | Existing. Keep your current values to retain the existing bearer and OAuth integrations. Each new dashboard-issued key lives in the database; OAuth grant binding is likewise stored by key ID. |
 
 Generate the owner password hash from the project root after installing dependencies. Use at least eight characters, including an uppercase letter, a lowercase letter, a number, and a special character. The prompt hides the password and passes it to the hash command through stdin.
 

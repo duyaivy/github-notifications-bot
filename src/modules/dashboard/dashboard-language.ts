@@ -3,6 +3,16 @@ export type DashboardLanguage = "vi" | "en";
 export const dashboardLanguageCookie = "notify_dashboard_lang";
 
 const vietnamese: Readonly<Record<string, string>> = {
+  "OAuth connections": "Kết nối OAuth",
+  "For ChatGPT, approve access using the OAuth owner secret and optionally an active Dashboard API key. OAuth tokens are only for MCP.": "Với ChatGPT, phê duyệt bằng OAuth owner secret và tùy chọn nhập khóa API Dashboard đang hoạt động. Token OAuth chỉ dành cho MCP.",
+  "MCP URL:": "Địa chỉ MCP:",
+  "Copy MCP URL": "Sao chép địa chỉ MCP",
+  "Direct clients can use the API key as a Bearer token.": "Client trực tiếp có thể dùng khóa API làm Bearer token.",
+  "Expires": "Hết hạn",
+  "Expired": "Đã hết hạn",
+  "Revoke OAuth connection": "Thu hồi kết nối OAuth",
+  "No OAuth connections yet.": "Chưa có kết nối OAuth.",
+  "Too many pending key receipts. Try again shortly.": "Có quá nhiều khóa chờ nhận. Vui lòng thử lại sau.",
   "Language": "Ngôn ngữ",
   "Notify Bot admin sign-in": "Đăng nhập quản trị Notify Bot",
   "Admin password": "Mật khẩu quản trị",

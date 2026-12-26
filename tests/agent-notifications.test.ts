@@ -828,7 +828,7 @@ test("ChatGPT OAuth discovery, PKCE, MCP default agent, refresh, audience, and s
   for (const { fields, origin, reason } of deniedApprovals) {
     const denied = await postForm("/oauth/authorize", fields, origin);
     assert.equal(denied.status, 403);
-    assert.equal(await denied.text(), "Approval denied. Return to ChatGPT to try again.");
+    assert.match(await denied.text(), /Approval denied.*OAUTH_OWNER_SECRET/);
     assertApprovalWarning(denied, reason, origin, fields.owner_secret?.length ?? 0);
   }
   const approved = await postForm("/oauth/authorize", approval);
